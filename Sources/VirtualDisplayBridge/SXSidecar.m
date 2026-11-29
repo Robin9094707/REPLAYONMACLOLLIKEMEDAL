@@ -78,7 +78,8 @@ static NSArray<NSString *> *SXNames(NSArray *devices) {
 @implementation SXSidecar
 
 + (BOOL)isAvailable {
-    return [SXManager() respondsToSelector:@selector(connectToDevice:completion:)];
+    @try { return [SXManager() respondsToSelector:@selector(connectToDevice:completion:)]; }
+    @catch (NSException *exception) { return NO; }
 }
 
 + (NSArray<NSString *> *)deviceNames {

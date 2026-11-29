@@ -350,7 +350,8 @@ final class DeckController: ObservableObject {
                     publish()
                     try await perform(step)
                 }
-                runs[button.id] = Run(id: id, text: "Ausgeführt", running: false)
+                let text = button.steps.allSatisfy { $0.action == .minecraft } ? "Befehle gesendet" : "Ausgeführt"
+                runs[button.id] = Run(id: id, text: text, running: false)
             } catch {
                 let text = (error as? StepError)?.message ?? (error as? LocalizedError)?.errorDescription ?? "Aktion fehlgeschlagen"
                 runs[button.id] = Run(id: id, text: text, running: false, failed: true)

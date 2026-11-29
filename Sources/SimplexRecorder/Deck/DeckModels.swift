@@ -85,7 +85,8 @@ struct DeckButton: Codable, Identifiable {
     static let symbols = [
         "bolt.fill", "play.fill", "gamecontroller.fill", "person.2.fill", "terminal.fill",
         "app.fill", "link", "film.fill", "camera.fill", "music.note", "folder.fill",
-        "headphones", "mic.fill", "timer", "sparkles", "house.fill", "globe", "square.stack.fill"
+        "headphones", "mic.fill", "timer", "sparkles", "house.fill", "globe", "square.stack.fill",
+        "clock", "cpu", "film", "record.circle"
     ]
 
     var id = UUID()

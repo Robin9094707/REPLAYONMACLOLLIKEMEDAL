@@ -17,7 +17,10 @@ final class DeckSidecar: ObservableObject {
         }
     }
     @Published var automaticallyConnect: Bool {
-        didSet { defaults.set(automaticallyConnect, forKey: "deck.sidecar.automatic") }
+        didSet {
+            defaults.set(automaticallyConnect, forKey: "deck.sidecar.automatic")
+            if !automaticallyConnect { stopAttempt() }
+        }
     }
     @Published var fullScreen: Bool {
         didSet { defaults.set(fullScreen, forKey: "deck.sidecar.fullScreen") }

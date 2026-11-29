@@ -32,6 +32,7 @@ enum DeckSmokeTest {
         precondition(MinecraftCommandBatch.isChatKey("T") && !MinecraftCommandBatch.isChatKey(""))
         precondition(!DeckButton(title: "Minecraft", steps: [DeckStep(action: .minecraft, value: "/list")]).remoteAllowed)
         precondition(DeckButton(title: "Uhr", steps: [], size: .wide, widget: .clock).valid)
+        precondition(DeckWidget.allCases.allSatisfy { DeckButton.symbols.contains($0.symbol) })
         precondition(DeckAction.shell.isValid("printf 'Hallo'") && !DeckAction.shell.isValid(""))
 
         var peer = DeckPeer(lastSeen: 10, visible: true)

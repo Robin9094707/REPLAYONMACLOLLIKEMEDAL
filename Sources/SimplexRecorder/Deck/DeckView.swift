@@ -207,6 +207,8 @@ struct DeckView: View {
         let tint = button.color.tint
         let reading = deck.reading(for: button)
         let roomy = button.tileSize == .large || (button.tileSize == .wide && density != .compact)
+        let scaledHeight = button.tileSize.height * density.scale
+        let height = button.widget != nil ? max(scaledHeight, 123) : max(scaledHeight, 83)
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Image(systemName: button.symbol)
@@ -245,7 +247,7 @@ struct DeckView: View {
         }
         .padding(13)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(height: button.tileSize.height * density.scale, alignment: .topLeading)
+        .frame(height: height, alignment: .topLeading)
         .background {
             RoundedRectangle(cornerRadius: 15)
                 .fill(LinearGradient(colors: [tint.opacity(0.21), .white.opacity(0.035)],
