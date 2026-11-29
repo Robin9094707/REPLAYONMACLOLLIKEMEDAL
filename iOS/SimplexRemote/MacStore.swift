@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 
 /// One WebSocket connection to a relay server (shared by all Macs on that server).
 final class RelayConnection: NSObject {
@@ -237,6 +238,16 @@ final class MacStore: ObservableObject {
     @Published private(set) var cpuHistory: [String: [Double]] = [:]
     @Published private(set) var serverStates: [String: RelayConnection.State] = [:]
     @Published var toast: String?
+    @Published private(set) var deckMac: PairedMac?
+    @Published private(set) var deckStates: [String: RemoteDeckState] = [:]
+    @Published var deckPreviewRun: String?
+
+    let supportsDeck = UIDevice.current.userInterfaceIdiom == .pad
+    private let deckClient = UUID().uuidString
+    private var deckPresenceMac: PairedMac?
+    private var deckSelection: String?
+    private let deckSelectionKey = "preferredDeckMac"
+    private var deckForeground = false
 
     private var connections: [String: RelayConnection] = [:]
     private let storageKey = "pairedMacs"
@@ -256,6 +267,7 @@ final class MacStore: ObservableObject {
             macs = list
         }
         for mac in macs { register(mac) }
+        deckSelection = UserDefaults.standard.string(forKey: deckSelectionKey)
     }
 
     private func save() {
@@ -287,6 +299,9 @@ final class MacStore: ObservableObject {
         Keychain.deleteUnlockPassword(macID: mac.id)
         macs.removeAll { $0.id == mac.id }
         statuses[mac.id] = nil
+        deckStates[mac.id] = nil
+        if deckSelection == mac.id { deckSelection = nil; UserDefaults.standard.removeObject(forKey: deckSelectionKey) }
+        if deckMac?.id == mac.id { closeDeck() }
         save()
     }
 
@@ -348,6 +363,11 @@ final class MacStore: ObservableObject {
     }
 
     private func handleControl(_ mac: String, _ json: [String: Any]) {
+        let type = json["t"] as? String
+        if type == "deckState" || type == "deckOffer" {
+            handleDeck(mac, json)
+            return
+        }
         if json["t"] as? String == "toast", let text = json["s"] as? String {
             withAnimation(.spring) { toast = text }
             Task { @MainActor in
@@ -356,6 +376,71 @@ final class MacStore: ObservableObject {
             }
         }
         controlHandler?(mac, json)
+    }
+
+    // MARK: iPad deck
+
+    func selectDeckMac(_ mac: PairedMac) {
+        guard supportsDeck else { return }
+        if deckSelection != mac.id {
+            deckSelection = mac.id
+            UserDefaults.standard.set(mac.id, forKey: deckSelectionKey)
+        }
+        announceDeck()
+    }
+
+    func openDeck(_ mac: PairedMac) {
+        guard supportsDeck else { return }
+        deckMac = mac
+        selectDeckMac(mac)
+    }
+
+    func closeDeck() {
+        deckMac = nil
+        deckPreviewRun = nil
+        announceDeck()
+    }
+
+    func setDeckForeground(_ foreground: Bool) {
+        guard supportsDeck else { return }
+        deckForeground = foreground
+        announceDeck()
+    }
+
+    func announceDeck() {
+        guard supportsDeck else { return }
+        let selected = macs.first(where: { $0.id == deckSelection }) ?? (macs.count == 1 ? macs.first : nil)
+        let available = deckForeground ? selected : nil
+        if let previous = deckPresenceMac, available?.id != previous.id {
+            if serverState(for: previous) == .connected, connection(for: previous)?.attachedMac == previous.id {
+                send(["t": "deckBye", "client": deckClient], to: previous)
+            }
+            deckPresenceMac = nil
+        }
+        guard let available, serverState(for: available) == .connected, isOnline(available) else { return }
+        deckPresenceMac = available
+        send(["t": "deckHello", "client": deckClient, "visible": deckMac?.id == available.id], to: available)
+    }
+
+    func runDeckTile(_ id: String, on mac: PairedMac) -> Bool {
+        guard deckForeground, deckMac?.id == mac.id, isOnline(mac), serverState(for: mac) == .connected,
+              let token = deckStates[mac.id]?.token else { return false }
+        send(["t": "deckRun", "client": deckClient, "token": token, "id": id, "request": UUID().uuidString], to: mac)
+        return true
+    }
+
+    private func handleDeck(_ macID: String, _ json: [String: Any]) {
+        guard deckForeground, json["client"] as? String == deckClient, deckPresenceMac?.id == macID else { return }
+        switch json["t"] as? String {
+        case "deckState":
+            deckStates[macID] = RemoteDeckState(json: json, previous: deckStates[macID])
+        case "deckOffer":
+            guard let mac = macs.first(where: { $0.id == macID }),
+                  videoHandler == nil || deckMac?.id == macID else { return }
+            openDeck(mac)
+            if json["screen"] as? Bool == true { deckPreviewRun = json["run"] as? String }
+        default: break
+        }
     }
 
     // MARK: Commands

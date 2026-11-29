@@ -1,0 +1,296 @@
+import SwiftUI
+import UIKit
+
+struct RemoteDeckTile: Identifiable {
+    let id: String
+    let title: String
+    let symbol: String
+    let color: String
+    let enabled: Bool
+    let server: Bool
+    let run: String?
+    let text: String?
+    let running: Bool
+    let failed: Bool
+
+    init?(json: [String: Any]) {
+        guard let id = json["id"] as? String, let title = json["title"] as? String else { return nil }
+        self.id = id
+        self.title = title
+        symbol = json["symbol"] as? String ?? "bolt.fill"
+        color = json["color"] as? String ?? "blue"
+        enabled = json["enabled"] as? Bool == true
+        server = json["server"] as? Bool == true
+        run = json["run"] as? String
+        text = json["text"] as? String
+        running = json["running"] as? Bool == true
+        failed = json["failed"] as? Bool == true
+    }
+
+    var tint: Color {
+        switch color {
+        case "purple": return .purple
+        case "green": return .mint
+        case "orange": return .orange
+        case "pink": return .pink
+        case "gray": return .gray
+        default: return .cyan
+        }
+    }
+}
+
+struct RemoteDeckState {
+    let enabled: Bool
+    let locked: Bool
+    let token: String?
+    var tiles: [RemoteDeckTile]
+
+    init(json: [String: Any], previous: RemoteDeckState?) {
+        enabled = json["enabled"] as? Bool == true
+        locked = json["locked"] as? Bool == true
+        token = json["token"] as? String
+        tiles = enabled ? ((json["buttons"] as? [[String: Any]])?.compactMap(RemoteDeckTile.init(json:)) ?? previous?.tiles ?? []) : []
+    }
+}
+
+@MainActor
+struct DeckRemoteView: View {
+    @EnvironmentObject private var store: MacStore
+    @Environment(\.scenePhase) private var scenePhase
+    let mac: PairedMac
+
+    @State private var preview: RemoteSession?
+    @State private var pending: [String: UUID] = [:]
+    @State private var didWait = false
+
+    private var status: RemoteDeckState? { store.deckStates[mac.id] }
+    private var online: Bool { store.isOnline(mac) && store.serverState(for: mac) == .connected }
+
+    var body: some View {
+        GeometryReader { geometry in
+            VStack(spacing: 0) {
+                header
+                Divider().overlay(.white.opacity(0.08))
+                if online, let status, status.enabled {
+                    if geometry.size.width >= 820, let preview {
+                        HStack(spacing: 0) {
+                            grid(status)
+                            Divider()
+                            DeckPreview(session: preview).frame(width: geometry.size.width * 0.40)
+                        }
+                    } else {
+                        if let preview { DeckPreview(session: preview).frame(height: min(260, geometry.size.height * 0.33)) }
+                        grid(status)
+                    }
+                } else {
+                    unavailable
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .foregroundStyle(.white)
+        .background {
+            LinearGradient(colors: [Color(red: 0.10, green: 0.14, blue: 0.21),
+                                    Color(red: 0.045, green: 0.06, blue: 0.09)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+                .ignoresSafeArea()
+        }
+        .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
+        .onDisappear {
+            closePreview()
+            UIApplication.shared.isIdleTimerDisabled = false
+        }
+        .onChange(of: online) { _, connected in if !connected { closePreview() } }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { closePreview() } }
+        .task {
+            try? await Task.sleep(for: .seconds(5))
+            if !Task.isCancelled { didWait = true }
+        }
+        .task(id: store.deckPreviewRun) {
+            guard let run = store.deckPreviewRun, online, scenePhase == .active else { return }
+            if preview == nil { openPreview() }
+            guard preview != nil else { return }
+            // Stop the automatic preview shortly after completion, with a ceiling if the Mac disconnects.
+            for _ in 0..<60 {
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled else { return }
+                if status?.tiles.contains(where: { $0.run == run && !$0.running }) == true {
+                    try? await Task.sleep(for: .seconds(3))
+                    break
+                }
+            }
+            if !Task.isCancelled, store.deckPreviewRun == run {
+                closePreview()
+                store.deckPreviewRun = nil
+            }
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 15) {
+            Image(systemName: "square.grid.3x3.fill")
+                .font(.system(size: 26, weight: .semibold)).foregroundStyle(.cyan)
+                .frame(width: 52, height: 52)
+                .background(.cyan.opacity(0.14), in: RoundedRectangle(cornerRadius: 15))
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Simplex Deck").font(.system(.title2, design: .rounded, weight: .bold))
+                HStack(spacing: 6) {
+                    Circle().fill(online ? .green : .gray).frame(width: 6, height: 6)
+                    Text(mac.name).foregroundStyle(.secondary).font(.subheadline).lineLimit(1)
+                }
+            }
+            Spacer()
+            Button {
+                store.deckPreviewRun = nil
+                if preview == nil { openPreview() } else { closePreview() }
+            } label: {
+                Image(systemName: preview == nil ? "macwindow" : "macwindow.badge.plus")
+                    .frame(width: 48, height: 48)
+            }
+            .glass(in: Circle(), interactive: true)
+            .accessibilityLabel(preview == nil ? "Mac-Bildschirm zeigen" : "Mac-Bildschirm ausblenden")
+            .disabled(!online || status?.enabled != true || status?.locked == true)
+            Button {
+                closePreview()
+                store.closeDeck()
+            } label: {
+                Image(systemName: "xmark").font(.body.weight(.semibold)).frame(width: 48, height: 48)
+            }
+            .glass(in: Circle(), interactive: true)
+            .accessibilityLabel("Deck schließen")
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 12)
+    }
+
+    private func grid(_ status: RemoteDeckState) -> some View {
+        ScrollView {
+            if status.locked {
+                Label("Der Mac ist gesperrt. Serverstatus bleibt verfügbar.", systemImage: "lock")
+                    .font(.footnote).foregroundStyle(.orange).padding(.top)
+            }
+            if status.tiles.isEmpty {
+                ContentUnavailableView("Keine Tasten", systemImage: "square.grid.3x3",
+                                       description: Text("Tasten legst du in Simplex Deck am Mac an."))
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 136), spacing: 13)], spacing: 13) {
+                    ForEach(status.tiles) { tile in
+                        if tile.enabled && (!status.locked || tile.server) {
+                            Button { run(tile) } label: { tileLabel(tile) }
+                                .buttonStyle(DeckPressStyle())
+                                .disabled(tile.running || pending[tile.id] != nil)
+                        } else {
+                            tileLabel(tile).opacity(0.55)
+                                .accessibilityHint("Diese Taste ist am Mac verfügbar")
+                        }
+                    }
+                }
+                .padding(22)
+            }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+    }
+
+    private func tileLabel(_ tile: RemoteDeckTile) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Image(systemName: tile.symbol)
+                    .font(.title2.weight(.semibold)).foregroundStyle(tile.tint)
+                Spacer()
+                if tile.running || pending[tile.id] != nil {
+                    ProgressView().controlSize(.small)
+                } else if tile.server {
+                    Circle().fill(tile.text?.hasSuffix(" online") == true ? Color.green : .gray)
+                        .frame(width: 7, height: 7)
+                } else if !tile.enabled {
+                    Image(systemName: "lock").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 8)
+            Text(tile.title).font(.headline).multilineTextAlignment(.leading).lineLimit(2)
+            if let text = tile.text {
+                Text(text)
+                    .font(.system(tile.server ? .subheadline : .caption, design: .monospaced, weight: .medium))
+                    .foregroundStyle(tile.failed ? Color.orange : .secondary).lineLimit(2)
+            }
+        }
+        .padding(15)
+        .frame(maxWidth: .infinity, minHeight: 112, alignment: .leading)
+        .background {
+            RoundedRectangle(cornerRadius: 17)
+                .fill(LinearGradient(colors: [tile.tint.opacity(0.21), .white.opacity(0.035)],
+                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+        }
+        .overlay { RoundedRectangle(cornerRadius: 17).strokeBorder(tile.tint.opacity(0.34)) }
+        .contentShape(RoundedRectangle(cornerRadius: 17))
+        .accessibilityElement(children: .combine)
+    }
+
+    private var unavailable: some View {
+        Group {
+            if !online {
+                ContentUnavailableView("Mac nicht erreichbar", systemImage: "wifi.slash",
+                                       description: Text("Das Deck verbindet sich automatisch, sobald dein Mac wieder online ist."))
+            } else if status?.enabled == false {
+                ContentUnavailableView("Deck ist am Mac deaktiviert", systemImage: "lock",
+                                       description: Text("Aktiviere das iPad-Deck und die Fernsteuerung in Simplex Suite auf dem Mac."))
+            } else if didWait {
+                ContentUnavailableView("Warte auf das Deck", systemImage: "square.grid.3x3",
+                                       description: Text("Prüfe, ob die aktuelle Simplex Suite auf deinem Mac läuft."))
+            } else {
+                ProgressView("Deck wird geladen …").frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+    }
+
+    private func run(_ tile: RemoteDeckTile) {
+        guard store.runDeckTile(tile.id, on: mac) else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        let event = UUID()
+        pending[tile.id] = event
+        Task {
+            try? await Task.sleep(for: .milliseconds(750))
+            if pending[tile.id] == event { pending[tile.id] = nil }
+        }
+    }
+
+    private func openPreview() {
+        guard store.videoHandler == nil, status?.locked != true else { return }
+        let session = RemoteSession(mac: mac, store: store, mode: .mirror, quality: .balanced)
+        session.autoClipboard = false
+        preview = session
+        session.start()
+    }
+
+    private func closePreview() {
+        guard let session = preview else { return }
+        session.stop(sendStop: online)
+        preview = nil
+        if store.deckMac?.id == mac.id { UIApplication.shared.isIdleTimerDisabled = true }
+    }
+}
+
+private struct DeckPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+@MainActor
+private struct DeckPreview: View {
+    @ObservedObject var session: RemoteSession
+
+    var body: some View {
+        ZStack {
+            Color.black
+            RemoteSurface(session: session).allowsHitTesting(false)
+            if session.connecting {
+                ProgressView("Mac-Bildschirm wird geladen …").padding().glassCard()
+            }
+        }
+        .clipped()
+        .accessibilityLabel("Live-Vorschau des Mac-Bildschirms")
+    }
+}

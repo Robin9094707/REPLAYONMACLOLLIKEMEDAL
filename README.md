@@ -23,6 +23,16 @@ Die App läuft unauffällig in der Menüleiste und nimmt im Hintergrund auf, sob
 
 **Grenzen:** Vor der Anmeldung (nach einem Neustart mit FileVault) läuft keine App, die Suite startet ab dem Login automatisch. Entsperren per Face ID funktioniert bei gesperrtem Bildschirm eines angemeldeten Benutzers.
 
+## Simplex Deck
+
+Öffne **Simplex Deck** über das Menüleistensymbol der Suite. Mit **Taste hinzufügen** stellst du bis zu 96 Tasten zusammen. Du kannst Apps und Webseiten öffnen, lokale Skripte und Apple-Kurzbefehle ausführen, Replay-Clips speichern oder mehrere Aktionen mit Wartezeiten zu einem Makro verbinden. Farbe, Symbol und Reihenfolge sind anpassbar.
+
+- **Simplex SMP** ist als Status-Taste vorbereitet. Sie fragt die Anzahl der Spieler direkt beim Minecraft-Java-Server ab und aktualisiert sich im geöffneten Deck etwa alle 20 Sekunden. Für weitere Server gibst du deren Java-Host und TCP-Port an.
+- **Prism Launcher** startet eine bestimmte Minecraft-Instanz über ihre Instanz-ID. Die ID ist der Ordnername unter **Rechtsklick auf die Instanz → Instanzordner**.
+- **iPad**: Installiere den aktuellen Simplex-Remote-Build, kopple den Mac wie gewohnt und aktiviere am Mac **Deck → Einstellungen → Deck auf gekoppelten iPads freigeben**. Wähle in Simplex Remote den Mac und tippe auf **Simplex Deck öffnen**. Skripte und Kurzbefehle kannst du pro Taste für die Fernsteuerung freigeben.
+- **Makros vom Mac teilen**: Wähle **Nur am Mac**, **Jedes Mal fragen** oder **Automatisch bei erreichbarem iPad**. Das iPad zeigt den laufenden Schritt und das Ergebnis. Optional blendet es vorübergehend die Live-Vorschau des Mac-Bildschirms ein. Für das automatische Öffnen muss Simplex Remote auf dem entsperrten iPad im Vordergrund sein.
+- **Apple Sidecar**: Du kannst das Mac-Deckfenster über das normale macOS-Fenstermenü auf ein verbundenes iPad verschieben. Die native Deck-Ansicht in Simplex Remote funktioniert auch ohne Sidecar.
+
 ## Suite-Werkzeuge
 
 | | |

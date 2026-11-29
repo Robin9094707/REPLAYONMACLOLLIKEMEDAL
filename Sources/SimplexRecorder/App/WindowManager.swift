@@ -45,6 +45,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
     private var onboardingWindow: NSWindow?
     private var taskManagerWindow: NSWindow?
     private var cleanerWindow: NSWindow?
+    private var deckWindow: NSWindow?
 
     private func inject<V: View>(_ view: V) -> some View {
         let state = AppState.shared
@@ -117,6 +118,17 @@ final class WindowManager: NSObject, NSWindowDelegate {
         present(cleanerWindow)
     }
 
+    func showDeck() {
+        if deckWindow == nil {
+            deckWindow = makeToolWindow(title: "Simplex Deck", view: AnyView(DeckView()),
+                                        size: NSSize(width: 940, height: 620), autosave: "SimplexDeck")
+            deckWindow?.collectionBehavior.insert(.fullScreenPrimary)
+            deckWindow?.contentMinSize = NSSize(width: 525, height: 280)
+        }
+        DeckController.shared.setVisible(true)
+        present(deckWindow)
+    }
+
     private func makeToolWindow(title: String, view: AnyView, size: NSSize, autosave: String) -> NSWindow {
         let controller = NSHostingController(rootView: AnyView(inject(view)))
         let window = NSWindow(contentViewController: controller)
@@ -159,9 +171,10 @@ final class WindowManager: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        if (notification.object as? NSWindow) === deckWindow { DeckController.shared.setVisible(false) }
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(150))
-            let ours = [self.settingsWindow, self.onboardingWindow, self.taskManagerWindow, self.cleanerWindow]
+            let ours = [self.settingsWindow, self.onboardingWindow, self.taskManagerWindow, self.cleanerWindow, self.deckWindow]
             let visible = ours.contains { $0?.isVisible == true }
             if !visible { NSApp.setActivationPolicy(.accessory) }
         }

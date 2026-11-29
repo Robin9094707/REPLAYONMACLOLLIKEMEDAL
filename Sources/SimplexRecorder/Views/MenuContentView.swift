@@ -120,6 +120,7 @@ struct MenuContentView: View {
 
         Divider()
 
+        Button("Simplex Deck öffnen …") { WindowManager.shared.showDeck() }
         Button("Einstellungen …") { WindowManager.shared.showSettings() }
             .keyboardShortcut(",")
         Button("Simplex Suite beenden") { state.confirmQuit() }

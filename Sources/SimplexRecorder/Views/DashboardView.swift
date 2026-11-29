@@ -133,7 +133,8 @@ struct DashboardView: View {
 
     private var toolsRow: some View {
         HStack(spacing: 6) {
-            ToolButton(symbol: "square.grid.3x3.fill", title: "Apps", color: .blue) { open { LauncherPanel.shared.show() } }
+            ToolButton(symbol: "square.grid.3x3.fill", title: "Deck", color: .cyan) { open { WindowManager.shared.showDeck() } }
+            ToolButton(symbol: "square.stack.fill", title: "Apps", color: .blue) { open { LauncherPanel.shared.show() } }
             ToolButton(symbol: "chart.bar.xaxis", title: "Taskmanager", color: .green) { open { WindowManager.shared.showTaskManager() } }
             ToolButton(symbol: "trash.square.fill", title: "Aufräumen", color: .pink) { open { WindowManager.shared.showCleaner() } }
             ToolButton(symbol: "macwindow.on.rectangle", title: "Fenster", color: .orange) { open { WindowManager.shared.showSettings(tab: .windows) } }

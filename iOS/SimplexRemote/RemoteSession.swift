@@ -95,8 +95,8 @@ final class RemoteSession: ObservableObject {
         UIApplication.shared.isIdleTimerDisabled = true
     }
 
-    func stop() {
-        send(["t": "stop"])
+    func stop(sendStop: Bool = true) {
+        if sendStop { send(["t": "stop"]) }
         store.videoHandler = nil
         store.controlHandler = nil
         store.reconnectHandler = nil

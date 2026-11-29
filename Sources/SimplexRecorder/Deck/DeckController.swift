@@ -1,0 +1,360 @@
+import AppKit
+import Combine
+
+@MainActor
+final class DeckController: ObservableObject {
+    static let shared = DeckController()
+    static let buttonLimit = 96
+    static let stepLimit = 32
+
+    @Published var configuration: DeckConfiguration {
+        didSet {
+            if let data = try? JSONEncoder().encode(configuration) {
+                UserDefaults.standard.set(data, forKey: Self.defaultsKey)
+            }
+            if !configuration.ipadEnabled { peers.removeAll() }
+            updatePresence()
+            publish()
+            refreshServers()
+        }
+    }
+    @Published private(set) var ipadCount = 0
+    @Published private(set) var readings: [UUID: Reading] = [:]
+    @Published private(set) var runs: [UUID: Run] = [:]
+    @Published private(set) var shareRequest: DeckButton?
+
+    struct Reading {
+        let host: String
+        let port: Int
+        let players: MinecraftPlayers?
+
+        var text: String {
+            if let players { return "\(players.online)/\(players.max) online" }
+            return "Nicht erreichbar"
+        }
+    }
+
+    struct Run {
+        let id: UUID
+        var text: String
+        var running: Bool
+        var failed = false
+    }
+
+    private static let defaultsKey = "simplex.deck.configuration.v1"
+    private var peers: [UUID: DeckPeer] = [:]
+    private var localVisible = false
+    private var maintenance: Task<Void, Never>?
+    private var queries: Set<UUID> = []
+    private var lastQueries: [UUID: TimeInterval] = [:]
+    private var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
+    private var remoteAllowed: Bool { configuration.ipadEnabled && RemoteConfig.shared.allowControl }
+    private var remoteConnected: Bool { RemoteAgent.shared.state == .connected }
+
+    private init() {
+        configuration = UserDefaults.standard.data(forKey: Self.defaultsKey)
+            .flatMap { try? JSONDecoder().decode(DeckConfiguration.self, from: $0) } ?? DeckConfiguration()
+    }
+
+    func setVisible(_ visible: Bool) {
+        localVisible = visible
+        if visible { refreshServers() }
+        maintain()
+    }
+
+    func save(_ item: DeckButton) {
+        guard item.valid, item.steps.count <= Self.stepLimit else { return }
+        if let index = configuration.buttons.firstIndex(where: { $0.id == item.id }) {
+            configuration.buttons[index] = item
+        } else if configuration.buttons.count < Self.buttonLimit {
+            configuration.buttons.append(item)
+        }
+    }
+
+    func remove(_ id: UUID) {
+        guard runs[id]?.running != true else { return }
+        configuration.buttons.removeAll { $0.id == id }
+        readings[id] = nil
+        lastQueries[id] = nil
+        runs[id] = nil
+    }
+
+    func move(_ id: UUID, by offset: Int) {
+        guard let from = configuration.buttons.firstIndex(where: { $0.id == id }),
+              configuration.buttons.indices.contains(from + offset) else { return }
+        configuration.buttons.swapAt(from, from + offset)
+    }
+
+    func activate(_ button: DeckButton) {
+        if button.serverStatus {
+            refresh(button, force: true)
+            return
+        }
+        guard runs[button.id]?.running != true else { return }
+        let connected = remoteConnected && remoteAllowed && !activePeers.isEmpty
+        switch configuration.sharing {
+        case .ask where connected: shareRequest = button
+        case .automatic where connected: run(button, share: true)
+        default: run(button, share: false)
+        }
+    }
+
+    func resolveSharing(share: Bool) {
+        guard let button = shareRequest else { return }
+        shareRequest = nil
+        run(button, share: share)
+    }
+
+    // Only Mac-configured button IDs can be invoked. Paths, arguments and scripts stay on the Mac.
+    func handle(_ type: String, message: [String: Any]) {
+        guard let client = (message["client"] as? String).flatMap(UUID.init(uuidString:)) else { return }
+        if type == "deckBye" {
+            peers[client] = nil
+            updatePresence()
+            return
+        }
+        guard remoteAllowed else {
+            RemoteAgent.shared.sendDeck(["t": "deckState", "client": client.uuidString, "enabled": false])
+            return
+        }
+        switch type {
+        case "deckHello":
+            let now = uptime
+            if var peer = peers[client], peer.isReachable(at: now), peer.canAcceptRequests {
+                peer.lastSeen = now
+                peer.visible = message["visible"] as? Bool == true
+                peers[client] = peer
+            } else if peers[client] != nil || activePeers.count < 16 {
+                peers[client] = DeckPeer(lastSeen: now, visible: message["visible"] as? Bool == true)
+            }
+            updatePresence()
+            sendSnapshot(to: client)
+            refreshServers()
+            maintain()
+        case "deckRun":
+            guard var peer = peers[client], peer.isReachable(at: uptime), peer.visible,
+                  let token = (message["token"] as? String).flatMap(UUID.init(uuidString:)),
+                  let request = (message["request"] as? String).flatMap(UUID.init(uuidString:)),
+                  peer.consume(token: token, request: request) else { return }
+            peers[client] = peer
+            guard let buttonID = (message["id"] as? String).flatMap(UUID.init(uuidString:)),
+                  let button = configuration.buttons.first(where: { $0.id == buttonID }) else { return }
+            if button.serverStatus {
+                refresh(button, force: true)
+            } else if !InputInjector.isScreenLocked && button.remoteAllowed {
+                run(button, share: false)
+            }
+            sendSnapshot(to: client)
+        default: break
+        }
+    }
+
+    func connectionReset() {
+        peers.removeAll()
+        updatePresence()
+    }
+
+    private var activePeers: [UUID: DeckPeer] {
+        let now = uptime
+        return peers.filter { $0.value.isReachable(at: now) }
+    }
+
+    private func updatePresence() {
+        peers = activePeers
+        if ipadCount != peers.count { ipadCount = peers.count }
+    }
+
+    private func maintain() {
+        guard maintenance == nil, localVisible || !peers.isEmpty else { return }
+        maintenance = Task { [weak self] in
+            while let self {
+                try? await Task.sleep(for: .seconds(3))
+                self.updatePresence()
+                guard self.localVisible || !self.peers.isEmpty else {
+                    self.maintenance = nil
+                    return
+                }
+                self.refreshServers()
+            }
+        }
+    }
+
+    private func refreshServers() {
+        guard localVisible || activePeers.values.contains(where: \.visible) else { return }
+        for button in configuration.buttons where button.serverStatus { refresh(button) }
+    }
+
+    private func refresh(_ button: DeckButton, force: Bool = false) {
+        guard button.valid, !queries.contains(button.id) else { return }
+        let interval: TimeInterval = force ? 2 : 20
+        if let last = lastQueries[button.id], uptime - last < interval,
+           readings[button.id].map({ $0.host == button.serverHost && $0.port == button.port }) ?? true {
+            return
+        }
+        queries.insert(button.id)
+        lastQueries[button.id] = uptime
+        Task {
+            let players = await MinecraftStatusQuery.players(host: button.serverHost, port: button.port)
+            queries.remove(button.id)
+            guard let latest = configuration.buttons.first(where: { $0.id == button.id }), latest.serverStatus else { return }
+            guard latest.serverHost == button.serverHost, latest.port == button.port else {
+                lastQueries[button.id] = nil
+                refresh(latest)
+                return
+            }
+            readings[button.id] = Reading(host: button.serverHost, port: button.port, players: players)
+            publish()
+        }
+    }
+
+    func reading(for button: DeckButton) -> Reading? {
+        guard let reading = readings[button.id], reading.host == button.serverHost, reading.port == button.port else {
+            return nil
+        }
+        return reading
+    }
+
+    private func run(_ button: DeckButton, share: Bool) {
+        guard button.valid, runs[button.id]?.running != true else { return }
+        let id = UUID()
+        let total = button.steps.count
+        runs[button.id] = Run(id: id, text: "Startet …", running: true)
+        if share && remoteConnected && remoteAllowed {
+            let screen = configuration.shareScreen && !RemoteAgent.shared.streaming && Permissions.hasScreenRecording
+            let targets = activePeers
+            let previewTarget = screen ? targets.max(by: { $0.value.lastSeen < $1.value.lastSeen })?.key : nil
+            for client in targets.keys {
+                RemoteAgent.shared.sendDeck(["t": "deckOffer", "client": client.uuidString,
+                                             "run": id.uuidString, "screen": client == previewTarget])
+            }
+        }
+        publish()
+
+        Task {
+            do {
+                for (index, step) in button.steps.enumerated() {
+                    runs[button.id]?.text = total > 1 ? "\(index + 1)/\(total) · \(step.action.title)" : step.action.title
+                    publish()
+                    try await perform(step)
+                }
+                runs[button.id] = Run(id: id, text: "Ausgeführt", running: false)
+            } catch {
+                let text = (error as? StepError)?.message ?? "Aktion fehlgeschlagen"
+                runs[button.id] = Run(id: id, text: text, running: false, failed: true)
+            }
+            publish()
+        }
+    }
+
+    private struct StepError: Error { let message: String }
+
+    private func perform(_ step: DeckStep) async throws {
+        let input = step.input
+        switch step.action {
+        case .app:
+            let url = URL(fileURLWithPath: input)
+            guard FileManager.default.fileExists(atPath: url.path) else { throw StepError(message: "App wurde nicht gefunden") }
+            do {
+                _ = try await NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+            } catch { throw StepError(message: "App ließ sich nicht öffnen") }
+        case .link:
+            guard let url = URL(string: input), NSWorkspace.shared.open(url) else {
+                throw StepError(message: "Webseite ließ sich nicht öffnen")
+            }
+        case .prism:
+            let installed = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "org.prismlauncher.PrismLauncher")
+                ?? ["/Applications/Prism Launcher.app", "/Applications/PrismLauncher.app",
+                    NSHomeDirectory() + "/Applications/Prism Launcher.app",
+                    NSHomeDirectory() + "/Applications/PrismLauncher.app"]
+                    .map(URL.init(fileURLWithPath:))
+                    .first { FileManager.default.fileExists(atPath: $0.path) }
+            guard let installed, let executable = Bundle(url: installed)?.executableURL else {
+                throw StepError(message: "Prism Launcher wurde nicht gefunden")
+            }
+            try await process(executable, arguments: ["--launch", input], wait: false)
+        case .script:
+            let file = URL(fileURLWithPath: input)
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: file.path, isDirectory: &isDirectory), !isDirectory.boolValue else {
+                throw StepError(message: "Skriptdatei wurde nicht gefunden")
+            }
+            let interpreter: String?
+            switch file.pathExtension.lowercased() {
+            case "sh": interpreter = "/bin/bash"
+            case "zsh": interpreter = "/bin/zsh"
+            case "scpt", "applescript": interpreter = "/usr/bin/osascript"
+            default: interpreter = nil
+            }
+            let executable = interpreter.map(URL.init(fileURLWithPath:)) ?? file
+            try await process(executable, arguments: interpreter == nil ? [] : [file.path], directory: file.deletingLastPathComponent())
+        case .shortcut:
+            try await process(URL(fileURLWithPath: "/usr/bin/shortcuts"), arguments: ["run", input])
+        case .wait:
+            if let duration = Double(input) { try await Task.sleep(for: .seconds(duration)) }
+        case .clip:
+            guard AppState.shared.canSaveClip else { throw StepError(message: "Noch kein Clip im Puffer") }
+            AppState.shared.saveClip()
+        case .screenshot:
+            guard AppState.shared.isRecording else { throw StepError(message: "Keine Spielaufnahme aktiv") }
+            AppState.shared.takeScreenshot()
+        case .pause:
+            AppState.shared.togglePause()
+        }
+    }
+
+    private func process(_ executable: URL, arguments: [String], directory: URL? = nil, wait: Bool = true) async throws {
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = arguments
+        process.currentDirectoryURL = directory
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            let status: Int32 = try await withCheckedThrowingContinuation { continuation in
+                if wait { process.terminationHandler = { continuation.resume(returning: $0.terminationStatus) } }
+                do {
+                    try process.run()
+                    if !wait { continuation.resume(returning: 0) }
+                } catch {
+                    process.terminationHandler = nil
+                    continuation.resume(throwing: error)
+                }
+            }
+            if status != 0 { throw StepError(message: "Prozess endete mit Code \(status)") }
+        } catch let error as StepError {
+            throw error
+        } catch {
+            throw StepError(message: "Prozess ließ sich nicht starten")
+        }
+    }
+
+    private func publish() {
+        guard remoteConnected else { return }
+        for client in activePeers.keys { sendSnapshot(to: client) }
+    }
+
+    private func sendSnapshot(to client: UUID) {
+        guard remoteAllowed, let peer = peers[client] else { return }
+        var message: [String: Any] = ["t": "deckState", "client": client.uuidString, "enabled": true,
+                                      "token": peer.token.uuidString, "locked": InputInjector.isScreenLocked]
+        if peer.visible {
+            message["buttons"] = configuration.buttons.map { button -> [String: Any] in
+                var data: [String: Any] = ["id": button.id.uuidString, "title": button.title,
+                                          "symbol": button.symbol, "color": button.color.rawValue,
+                                          "enabled": button.serverStatus || button.remoteAllowed,
+                                          "server": button.serverStatus]
+                if button.serverStatus {
+                    data["text"] = reading(for: button)?.text ?? "Status wird geladen …"
+                } else if let run = runs[button.id] {
+                    data["run"] = run.id.uuidString
+                    data["text"] = run.text
+                    data["running"] = run.running
+                    data["failed"] = run.failed
+                }
+                return data
+            }
+        }
+        RemoteAgent.shared.sendDeck(message)
+    }
+}
