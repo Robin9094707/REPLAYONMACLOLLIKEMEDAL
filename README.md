@@ -5,7 +5,7 @@
 (Früher „Simplex Recorder“. Einstellungen werden übernommen.)
 Die App läuft unauffällig in der Menüleiste und nimmt im Hintergrund auf, sobald ein Spiel läuft (z. B. **Minecraft Java Edition**). Ein Tastendruck speichert die **letzten 30 Sekunden** als Clip.
 
-## 📱 Remote-Zugang: Simplex Remote (iPhone) + Relay-Server
+## 📱 Remote-Zugang mit Simplex Remote für iPhone und iPad
 
 | | |
 |---|---|
@@ -63,7 +63,7 @@ Systemzugriff: **Bildschirmaufnahme** (Clips, Dock-Vorschau) und **Bedienungshil
 | 📋 **Komfort** | Clip automatisch in die Zwischenablage (für Discord), im Finder zeigen, Puffer-Timer in der Menüleiste |
 | ⚡️ **Effizient** | ScreenCaptureKit + Hardware-Encoder (HEVC/H.264). Der Puffer liegt im RAM, die SSD wird nicht dauerhaft beschrieben. Ohne laufendes Spiel wird nichts aufgenommen |
 | 💾 **Speicherort frei wählbar** | z. B. die externe Festplatte, mit Speicheranzeige (Clips / andere Daten / frei). Optional automatisches Aufräumen alter Clips |
-| 🔁 **Bleibt aktiv** | Autostart beim Anmelden. Egal ob ⌘Q, „Sofort beenden“ oder Absturz: launchd startet die App nach wenigen Sekunden neu. Nur „Simplex Recorder beenden“ im eigenen Menü stoppt sie bis zur nächsten Anmeldung |
+| 🔁 **Bleibt aktiv** | Autostart beim Anmelden. Egal ob ⌘Q, „Sofort beenden“ oder Absturz: launchd startet die App nach wenigen Sekunden neu. Nur „Simplex Suite beenden“ im eigenen Menü stoppt sie bis zur nächsten Anmeldung |
 | ⏸ **Ruhemodus** | Pausieren für 15 Min., 1 Std., 3 Std. oder unbegrenzt |
 | 🔊 **Audio** | Spiel- und Systemton, optional Mikrofon (ab macOS 15) |
 | 🎞 **Clip-Galerie** | Vorschaubilder, Filter nach Spiel, Drag & Drop in Discord, Kopieren, Papierkorb |
@@ -72,12 +72,11 @@ Systemzugriff: **Bildschirmaufnahme** (Clips, Dock-Vorschau) und **Bedienungshil
 ## Installation
 
 1. Lade die neueste Version herunter:
-   - Unter **Actions** → letzter erfolgreicher Lauf „Build macOS App“ → Artefakt `SimplexRecorder-…` (enthält `.dmg` und `.zip`), **oder**
-   - unter **Releases**, sobald ein Tag `v1.0.0` existiert.
-2. DMG öffnen und **Simplex Recorder** in den Ordner **Programme** ziehen.
+   - Unter [Downloads](downloads/README.md) oder unter **Actions → Build Simplex Suite, Remote & Server** im Artefakt `SimplexSuite-…` (enthält `.dmg` und `.zip`).
+2. DMG öffnen und **Simplex Suite** in den Ordner **Programme** ziehen.
 3. Die App ist nicht von Apple notarisiert. Beim ersten Start: **Rechtsklick → Öffnen**, oder im Terminal:
    ```bash
-   xattr -dr com.apple.quarantine "/Applications/Simplex Recorder.app"
+   xattr -dr com.apple.quarantine "/Applications/Simplex Suite.app"
    ```
 4. Der Einrichtungsassistent führt durch die Bildschirmaufnahme-Erlaubnis, den Speicherort und den Autostart.
 
@@ -88,7 +87,7 @@ Systemzugriff: **Bildschirmaufnahme** (Clips, Dock-Vorschau) und **Bedienungshil
 Benötigt einen Mac mit Xcode 16 oder neuer:
 
 ```bash
-./scripts/build_app.sh      # → dist/Simplex Recorder.app, .zip, .dmg
+./scripts/build_app.sh      # → dist/Simplex Suite.app, .zip, .dmg
 ```
 
 Jeder Push baut automatisch über GitHub Actions (`.github/workflows/build.yml`). Ein Tag wie `v1.0.0` erzeugt zusätzlich ein GitHub-Release:
@@ -109,7 +108,7 @@ git tag v1.0.0 && git push origin v1.0.0
 ```bash
 launchctl bootout gui/$(id -u)/com.simplex.recorder.agent
 rm ~/Library/LaunchAgents/com.simplex.recorder.agent.plist
-rm -rf "/Applications/Simplex Recorder.app"
+rm -rf "/Applications/Simplex Suite.app"
 defaults delete com.simplex.recorder
 ```
 
