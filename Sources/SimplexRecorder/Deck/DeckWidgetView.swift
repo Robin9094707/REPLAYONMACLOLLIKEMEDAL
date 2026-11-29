@@ -24,6 +24,8 @@ struct DeckWidgetView: View {
             DeckReplayWidget(roomy: roomy, tint: tint)
         case .recording:
             DeckRecordingWidget()
+        case .script:
+            EmptyView()
         }
     }
 

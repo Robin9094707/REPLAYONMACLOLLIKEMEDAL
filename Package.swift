@@ -13,6 +13,10 @@ let package = Package(
             linkerSettings: [.linkedFramework("CoreGraphics")]
         ),
         .executableTarget(
+            name: "SimplexWidgetRunner",
+            linkerSettings: [.linkedFramework("JavaScriptCore")]
+        ),
+        .executableTarget(
             name: "SimplexRecorder",
             dependencies: ["VirtualDisplayBridge"],
             path: "Sources/SimplexRecorder",

@@ -36,6 +36,33 @@ Die App läuft unauffällig in der Menüleiste und nimmt im Hintergrund auf, sob
 - Für **Minecraft Java** wählst du bei einer Taste den Schritt „Minecraft-Befehle ausführen“ und tippe einen Befehl pro Zeile ein. Ein fehlender Schrägstrich wird ergänzt. Die Suite findet den laufenden Spielprozess unabhängig vom Launcher. Öffne eine Welt oder einen Server, erlaube die Bedienungshilfen und nutze die Chat-Taste aus deinen Minecraft-Einstellungen (normalerweise `T`). Minecraft setzt die Spielerrechte durch. Das Deck kann das Absenden melden, aber keine Befehlsantworten aus dem Spiel lesen.
 - Bei **Skripten** kannst du eine lokale Skriptdatei mit optionalen Argumenten auswählen oder ein mehrzeiliges Shell-Skript direkt in der Taste schreiben. Beide lassen sich mit weiteren Makro-Schritten kombinieren.
 
+### Themes, eigene Bilder und JavaScript-Widgets
+
+Wähle im Deck oben über die Palette **Studio**, **Graphit**, **Papier** oder **Blockwelt**. Unter **Bearbeiten → Icon und Bild** kannst du ein Systemsymbol angeben, ein eigenes Bild oder GIF wählen, einen Text- oder Emoji-Platzhalter setzen oder das Icon ausblenden. Importierte Bilder können als Icon oder als Hintergrund der Taste dienen. Die Suite übernimmt eine Kopie in ihren Anwendungsdaten. **Einstellungen → Deck** enthält die Vorschau der Themes und den Schalter für GIF-Animationen.
+
+Ein eigenes Widget legst du über **Hinzufügen → JavaScript-Widget** an. Die Vorschau im Editor führt deinen Entwurf aus und zeigt das Ergebnis oder einen Skriptfehler. Das Widget kann beim Antippen oder in festgelegten Intervallen aktualisieren. Die lokale JavaScript-Laufzeit stellt die folgenden Werte über `mac` bereit.
+
+| Feld | Wert |
+| --- | --- |
+| `cpuPercent`, `memoryPercent` | CPU- und RAM-Auslastung in Prozent |
+| `diskFreeGB` | Freier Speicher in GB |
+| `replaySeconds`, `recording` | Replay-Puffer und Status der Bildschirmaufnahme |
+| `time` | Unix-Zeit in Sekunden |
+| `simplexSMP?.online`, `simplexSMP?.max` | Letzte Spielerzahl und Kapazität der vorhandenen Simplex-SMP-Statuskachel |
+
+Ein Widget darf einen Text, eine Zahl oder ein Objekt mit `value`, `detail`, `progress` (0 bis 1), `icon` (SF-Symbolname) und `color` (Hex-RGB) zurückgeben.
+
+```js
+return {
+  value: mac.cpuPercent + " %",
+  detail: "CPU-Auslastung",
+  progress: mac.cpuPercent / 100,
+  color: "#6E975C"
+};
+```
+
+Widgets haben ein Zeitlimit von drei Sekunden pro Lauf. Sie erhalten ausschließlich die Widget-Daten und die JavaScript-Standardbibliothek. Sollen beim Tippen Apps oder Shell-Skripte starten, erstelle dafür eine Makro-Taste. Über Sidecar erscheinen Bilder, Themes und Widget-Ergebnisse direkt auf dem iPad.
+
 ## Suite-Werkzeuge
 
 | | |

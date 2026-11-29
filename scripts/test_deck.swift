@@ -35,6 +35,24 @@ enum DeckSmokeTest {
         precondition(DeckWidget.allCases.allSatisfy { DeckButton.symbols.contains($0.symbol) })
         precondition(DeckAction.shell.isValid("printf 'Hallo'") && !DeckAction.shell.isValid(""))
 
+        var customized = migrated
+        customized.theme = .blocks
+        customized.animateArtwork = false
+        customized.buttons[0].mark = .placeholder
+        customized.buttons[0].placeholder = "SMP"
+        customized.buttons[0].accent = "#6E975C"
+        customized.buttons[0].artwork = DeckArtwork(id: UUID(), format: .gif, aspect: 1.5)
+        let roundtrip = try JSONDecoder().decode(DeckConfiguration.self, from: JSONEncoder().encode(customized))
+        precondition(roundtrip.theme == .blocks && roundtrip.animateArtwork == false)
+        precondition(roundtrip.buttons[0].id == migrated.buttons[0].id)
+        precondition(roundtrip.buttons[0].placeholder == "SMP" && roundtrip.buttons[0].artwork == customized.buttons[0].artwork)
+        precondition(DeckHexColor.packedRGB("#6e975C") == 0x6e975c)
+        precondition(DeckHexColor.packedRGB("-00001") == nil && DeckHexColor.packedRGB("##FFFFF") == nil)
+        var widget = DeckButton(title: "Auslastung", steps: [], widget: .script, scriptWidget: DeckScriptDefinition())
+        precondition(widget.valid)
+        widget.scriptWidget?.source = "  "
+        precondition(!widget.valid)
+
         var peer = DeckPeer(lastSeen: 10, visible: true)
         let request = UUID()
         precondition(!peer.consume(token: UUID(), request: request))

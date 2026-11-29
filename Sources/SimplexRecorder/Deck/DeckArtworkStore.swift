@@ -1,0 +1,101 @@
+import AppKit
+import ImageIO
+import UniformTypeIdentifiers
+
+enum DeckArtworkStore {
+    struct Import: Sendable {
+        let artwork: DeckArtwork
+        let data: Data
+    }
+
+    enum Failure: LocalizedError {
+        case unsupported, tooLarge, unreadable
+
+        var errorDescription: String? {
+            switch self {
+            case .unsupported: return "Wähle eine Bilddatei wie PNG, JPEG, HEIC, WebP oder GIF."
+            case .tooLarge: return "Dieses Bild oder GIF überschreitet die Importgrenze."
+            case .unreadable: return "Das Bild ließ sich nicht lesen."
+            }
+        }
+    }
+
+    private static let maxBytes = 10 * 1_024 * 1_024
+    private static let cache: NSCache<NSUUID, NSData> = {
+        let cache = NSCache<NSUUID, NSData>()
+        cache.totalCostLimit = 32 * 1_024 * 1_024
+        return cache
+    }()
+
+    private static var folder: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("SimplexSuite", isDirectory: true)
+            .appendingPathComponent("Deck Artwork", isDirectory: true)
+    }
+
+    static func prepare(_ url: URL) throws -> Import {
+        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        guard values.isRegularFile == true else { throw Failure.unreadable }
+        guard let size = values.fileSize, size <= maxBytes else { throw Failure.tooLarge }
+        let input = try Data(contentsOf: url, options: .mappedIfSafe)
+        guard input.count <= maxBytes else { throw Failure.tooLarge }
+        guard let source = CGImageSourceCreateWithData(input as CFData, nil),
+              let sourceType = CGImageSourceGetType(source),
+              let type = UTType(sourceType as String), type.conforms(to: .image),
+              let size = dimensions(source, at: 0) else { throw Failure.unsupported }
+
+        let frames = CGImageSourceGetCount(source)
+        guard frames > 0 else { throw Failure.unreadable }
+        if type == .gif && frames > 1 {
+            guard frames <= 200, size.width <= 1_024, size.height <= 1_024,
+                  size.width * size.height * frames <= 24_000_000 else { throw Failure.tooLarge }
+            return Import(artwork: DeckArtwork(id: UUID(), format: .gif,
+                                               aspect: Double(size.width) / Double(size.height)), data: input)
+        }
+
+        guard size.width <= 24_000, size.height <= 24_000, size.width * size.height <= 100_000_000 else {
+            throw Failure.tooLarge
+        }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 1_024
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { throw Failure.unreadable }
+        let png = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(png, UTType.png.identifier as CFString, 1, nil) else {
+            throw Failure.unreadable
+        }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else { throw Failure.unreadable }
+        return Import(artwork: DeckArtwork(id: UUID(), format: .png,
+                                           aspect: Double(image.width) / Double(image.height)), data: png as Data)
+    }
+
+    private static func dimensions(_ source: CGImageSource, at index: Int) -> (width: Int, height: Int)? {
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              width > 0, height > 0 else { return nil }
+        return (width, height)
+    }
+
+    static func install(_ artwork: Import) throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try artwork.data.write(to: folder.appendingPathComponent(artwork.artwork.fileName), options: .atomic)
+        cache.setObject(artwork.data as NSData, forKey: artwork.artwork.id as NSUUID, cost: artwork.data.count)
+    }
+
+    static func data(for artwork: DeckArtwork) -> Data? {
+        if let data = cache.object(forKey: artwork.id as NSUUID) { return data as Data }
+        guard let data = try? Data(contentsOf: folder.appendingPathComponent(artwork.fileName)),
+              data.count <= maxBytes else { return nil }
+        cache.setObject(data as NSData, forKey: artwork.id as NSUUID, cost: data.count)
+        return data
+    }
+
+    static func remove(_ artwork: DeckArtwork) {
+        cache.removeObject(forKey: artwork.id as NSUUID)
+        try? FileManager.default.removeItem(at: folder.appendingPathComponent(artwork.fileName))
+    }
+}

@@ -13,6 +13,8 @@ struct DeckView: View {
     private let gridPadding: CGFloat = 24
     private let spacing: CGFloat = 12
     private var density: DeckTileDensity { deck.configuration.tileDensity ?? .comfortable }
+    private var palette: DeckPalette { DeckPalette(theme: deck.configuration.theme ?? .studio) }
+    private var animateArtwork: Bool { deck.configuration.animateArtwork ?? true }
 
     private var densityBinding: Binding<DeckTileDensity> {
         Binding(get: { density }, set: { deck.configuration.tileDensity = $0 })
@@ -21,7 +23,7 @@ struct DeckView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            Divider().overlay(.white.opacity(0.06))
+            Rectangle().fill(palette.line).frame(height: 1)
             if editMode {
                 Label("Tasten antippen zum Bearbeiten oder ziehen, um sie neu anzuordnen.", systemImage: "hand.draw")
                     .font(.callout).foregroundStyle(.secondary)
@@ -30,17 +32,10 @@ struct DeckView: View {
             }
             grid
         }
-        .foregroundStyle(.white)
-        .background {
-            LinearGradient(colors: [Color(red: 0.075, green: 0.10, blue: 0.15),
-                                    Color(red: 0.025, green: 0.044, blue: 0.073)],
-                           startPoint: .topLeading, endPoint: .bottomTrailing)
-                .overlay(alignment: .topLeading) {
-                    RadialGradient(colors: [.cyan.opacity(0.13), .clear], center: .topLeading, startRadius: 30, endRadius: 540)
-                }
-                .ignoresSafeArea()
-        }
-        .preferredColorScheme(.dark)
+        .foregroundStyle(palette.ink)
+        .tint(palette.accent)
+        .background { DeckBackdrop(palette: palette).ignoresSafeArea() }
+        .preferredColorScheme(palette.isLight ? .light : .dark)
         .frame(minWidth: 430, minHeight: 280)
         .onAppear { deck.setVisible(true) }
         .onDisappear { deck.setVisible(false) }
@@ -97,11 +92,11 @@ struct DeckView: View {
     private var header: some View {
         HStack(spacing: 12) {
             Image(systemName: "square.grid.3x3.fill")
-                .font(.system(size: 21, weight: .semibold)).foregroundStyle(.cyan)
-                .frame(width: 44, height: 44)
-                .background(.cyan.opacity(0.12), in: RoundedRectangle(cornerRadius: 13))
+                .font(.system(size: 21, weight: .semibold)).foregroundStyle(palette.accent)
+                .frame(width: 42, height: 42)
+                .background(palette.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: palette.radius / 1.4))
             VStack(alignment: .leading, spacing: 4) {
-                Text("Simplex Deck").font(.system(.title2, design: .rounded, weight: .bold)).lineLimit(1)
+                Text("Simplex Deck").font(.system(.title2, design: palette.design, weight: .semibold)).lineLimit(1)
                 if !sidecar.deviceName.isEmpty {
                     Text(sidecar.status)
                         .font(.caption)
@@ -119,6 +114,18 @@ struct DeckView: View {
             }
             .menuIndicator(.hidden).fixedSize()
             .help("Alle Tasten größer oder kleiner machen")
+            Menu {
+                Picker("Theme", selection: Binding(
+                    get: { deck.configuration.theme ?? .studio },
+                    set: { deck.configuration.theme = $0 }
+                )) {
+                    ForEach(DeckTheme.allCases) { theme in Text(theme.title).tag(theme) }
+                }
+            } label: {
+                Label("Theme", systemImage: "paintpalette").labelStyle(.iconOnly)
+            }
+            .menuIndicator(.hidden).fixedSize()
+            .help("Theme auswählen")
             Button { showSettings = true } label: {
                 Label("Deck-Einstellungen", systemImage: "slider.horizontal.3").labelStyle(.iconOnly)
             }
@@ -145,8 +152,10 @@ struct DeckView: View {
     }
 
     private func addWidget(_ widget: DeckWidget) {
-        editing = DeckButton(title: widget.title, symbol: widget.symbol, color: widget == .recording ? .pink : .blue,
-                             steps: [], size: widget == .system ? .large : .wide, widget: widget)
+        var button = DeckButton(title: widget.title, symbol: widget.symbol, color: widget == .recording ? .pink : .blue,
+                                steps: [], size: widget == .system || widget == .script ? .large : .wide, widget: widget)
+        if widget == .script { button.scriptWidget = DeckScriptDefinition() }
+        editing = button
     }
 
     @ViewBuilder
@@ -204,17 +213,57 @@ struct DeckView: View {
     }
 
     private func tileLabel(_ button: DeckButton, run: DeckController.Run?) -> some View {
-        let tint = button.color.tint
-        let reading = deck.reading(for: button)
+        let cover = (button.mark ?? .symbol) == .image && button.artworkPlacement == .cover ? button.artwork : nil
+        let tint = button.accent.flatMap(DeckHexColor.packedRGB).map(Color.init(rgb:)) ?? palette.tint(button.color)
         let roomy = button.tileSize == .large || (button.tileSize == .wide && density != .compact)
         let scaledHeight = button.tileSize.height * density.scale
-        let height = button.widget != nil ? max(scaledHeight, 123) : max(scaledHeight, 83)
+        let height = button.widget != nil ? max(scaledHeight, 125) : max(scaledHeight, 86)
+        let corners = RoundedRectangle(cornerRadius: palette.radius)
         return VStack(alignment: .leading, spacing: 6) {
+            tileTop(button, run: run, tint: tint, covered: cover != nil)
+            Spacer(minLength: 1)
+            Text(button.title)
+                .font(.system(button.tileSize == .small ? .subheadline : .headline,
+                              design: palette.design, weight: .semibold))
+                .lineLimit(2).multilineTextAlignment(.leading)
+            tileDetails(button, run: run, tint: tint, roomy: roomy)
+        }
+        .padding(button.tileSize == .small ? 10 : 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: height, alignment: .leading)
+        .foregroundStyle(cover == nil ? palette.ink : .white)
+        .background {
+            ZStack {
+                palette.surface
+                if let cover {
+                    DeckArtworkView(artwork: cover, fill: true, animate: animateArtwork)
+                    LinearGradient(colors: [.black.opacity(0.22), .black.opacity(0.85)],
+                                   startPoint: .top, endPoint: .bottom)
+                } else if palette.theme == .blocks {
+                    VStack(spacing: 0) {
+                        Rectangle().fill(tint.opacity(0.38)).frame(height: 4)
+                        Spacer()
+                        Rectangle().fill(.black.opacity(0.25)).frame(height: 4)
+                    }
+                }
+            }
+        }
+        .clipShape(corners)
+        .overlay { corners.strokeBorder(dropTarget == button.id ? tint : palette.line) }
+        .contentShape(corners)
+        .environment(\.colorScheme, cover != nil || !palette.isLight ? .dark : .light)
+    }
+
+    @ViewBuilder
+    private func tileTop(_ button: DeckButton, run: DeckController.Run?, tint: Color, covered: Bool) -> some View {
+        let showsMark = (button.mark ?? .symbol) != .none && !covered
+        let showsStatus = editMode || run?.running == true || button.serverStatus
+        if showsMark || showsStatus {
             HStack {
-                Image(systemName: button.symbol)
-                    .font(.system(size: button.tileSize == .small ? 15 : 19, weight: .semibold))
-                    .foregroundStyle(tint)
-                    .frame(width: 28, height: 26, alignment: .leading)
+                if showsMark {
+                    DeckTileMark(button: button, tint: tint, edge: button.tileSize == .small ? 26 : 35,
+                                 animate: animateArtwork)
+                }
                 Spacer()
                 if editMode {
                     Image(systemName: dropTarget == button.id ? "arrow.down.to.line" : "line.3.horizontal")
@@ -222,40 +271,37 @@ struct DeckView: View {
                 } else if run?.running == true {
                     ProgressView().controlSize(.small)
                 } else if button.serverStatus {
-                    Circle().fill(reading?.players == nil ? Color.gray : .green).frame(width: 7, height: 7)
+                    let online = deck.reading(for: button)?.players != nil
+                    Circle().fill(online ? tint : .gray).frame(width: 7, height: 7)
+                        .accessibilityLabel(online ? "Online" : "Nicht erreichbar")
                 }
             }
-            Text(button.title)
-                .font(.system(button.tileSize == .small ? .subheadline : .headline, design: .rounded, weight: .semibold))
-                .lineLimit(2).multilineTextAlignment(.leading)
-            Spacer(minLength: 0)
-            if let widget = button.widget {
-                DeckWidgetView(kind: widget, roomy: roomy, tint: tint)
-            } else if button.serverStatus {
-                if let count = reading?.players {
-                    Text("\(count.online)/\(count.max)")
-                        .font(.system(roomy ? .largeTitle : .title2, design: .rounded, weight: .bold))
-                        .monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
-                    if roomy { Text("Spieler online").font(.caption).foregroundStyle(.secondary) }
-                } else {
-                    Text(reading?.text ?? "Status wird geladen …")
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                }
-            } else if let run {
-                Text(run.text).font(.caption).foregroundStyle(run.failed ? Color.orange : .secondary).lineLimit(2)
-            }
         }
-        .padding(13)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(height: height, alignment: .topLeading)
-        .background {
-            RoundedRectangle(cornerRadius: 15)
-                .fill(LinearGradient(colors: [tint.opacity(0.21), .white.opacity(0.035)],
-                                     startPoint: .topLeading, endPoint: .bottomTrailing))
-        }
-        .overlay { RoundedRectangle(cornerRadius: 15).strokeBorder(tint.opacity(dropTarget == button.id ? 0.9 : 0.28)) }
-        .contentShape(RoundedRectangle(cornerRadius: 15))
     }
+
+    @ViewBuilder
+    private func tileDetails(_ button: DeckButton, run: DeckController.Run?, tint: Color, roomy: Bool) -> some View {
+        if button.widget == .script, let definition = button.scriptWidget {
+            DeckScriptWidgetView(id: button.id, definition: definition, request: deck.widgetRequests[button.id] ?? 0,
+                                 tint: tint, roomy: roomy)
+        } else if let widget = button.widget {
+            DeckWidgetView(kind: widget, roomy: roomy, tint: tint)
+        } else if button.serverStatus {
+            let reading = deck.reading(for: button)
+            if let count = reading?.players {
+                Text("\(count.online)/\(count.max)")
+                    .font(.system(roomy ? .largeTitle : .title2, design: palette.design, weight: .semibold))
+                    .monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
+                if roomy { Text("Spieler online").font(.caption).foregroundStyle(.secondary) }
+            } else {
+                Text(reading?.text ?? "Status wird geladen …")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+        } else if let run {
+            Text(run.text).font(.caption).foregroundStyle(run.failed ? Color.orange : .secondary).lineLimit(2)
+        }
+    }
+
 }
 
 private struct DeckTilePressStyle: ButtonStyle {
@@ -272,6 +318,22 @@ struct DeckSettingsView: View {
 
     var body: some View {
         Form {
+            Section("Aussehen") {
+                DeckThemePicker(selection: Binding(
+                    get: { deck.configuration.theme ?? .studio },
+                    set: { deck.configuration.theme = $0 }
+                ))
+                Toggle("GIFs abspielen", isOn: Binding(
+                    get: { deck.configuration.animateArtwork ?? true },
+                    set: { deck.configuration.animateArtwork = $0 }
+                ))
+                Picker("Rastergröße", selection: Binding(
+                    get: { deck.configuration.tileDensity ?? .comfortable },
+                    set: { deck.configuration.tileDensity = $0 }
+                )) {
+                    ForEach(DeckTileDensity.allCases) { density in Text(density.title).tag(density) }
+                }
+            }
             Section("Apple Sidecar") {
                 HStack {
                     TextField("Name des iPads", text: $sidecar.deviceName, prompt: Text("Wie im Kontrollzentrum"))
@@ -298,14 +360,6 @@ struct DeckSettingsView: View {
                     Spacer()
                     Button("Verbinden & Deck öffnen", systemImage: "ipad.landscape") { sidecar.connectNow() }
                         .disabled(sidecar.deviceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-            Section("Aussehen") {
-                Picker("Rastergröße", selection: Binding(
-                    get: { deck.configuration.tileDensity ?? .comfortable },
-                    set: { deck.configuration.tileDensity = $0 }
-                )) {
-                    ForEach(DeckTileDensity.allCases) { density in Text(density.title).tag(density) }
                 }
             }
             Section("Minecraft-Befehle") {
@@ -335,6 +389,9 @@ private struct DeckButtonEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State var button: DeckButton
     @State private var confirmDelete = false
+    @State private var imported: DeckArtworkStore.Import?
+    @State private var artworkError: String?
+    @State private var importing = false
     private let deck = DeckController.shared
 
     init(button: DeckButton) { _button = State(initialValue: button) }
@@ -342,25 +399,18 @@ private struct DeckButtonEditor: View {
     var body: some View {
         VStack(spacing: 0) {
             Form {
-                Section("Aussehen") {
-                    TextField("Name", text: $button.title)
-                    Picker("Tastengröße", selection: Binding(
-                        get: { button.tileSize }, set: { button.size = $0 }
-                    )) {
-                        ForEach(DeckTileSize.allCases) { size in Text(size.title).tag(size) }
-                    }
-                    Picker("Symbol", selection: $button.symbol) {
-                        ForEach(DeckButton.symbols, id: \.self) { symbol in
-                            Label(symbol, systemImage: symbol).tag(symbol)
-                        }
-                    }
-                    Picker("Farbe", selection: $button.color) {
-                        ForEach(DeckColor.allCases) { color in Label(color.title, systemImage: "circle.fill").foregroundStyle(color.tint).tag(color) }
-                    }
-                }
+                appearance
+                artworkSettings
                 if let widget = button.widget {
-                    Section("Widget") {
-                        Label(widget.title, systemImage: widget.symbol)
+                    Section(widget.title) {
+                        if widget == .script {
+                            DeckScriptEditor(definition: Binding(
+                                get: { button.scriptWidget ?? DeckScriptDefinition() },
+                                set: { button.scriptWidget = $0 }
+                            ))
+                        } else {
+                            Label(widget.title, systemImage: widget.symbol)
+                        }
                     }
                 } else {
                     Section("Funktion") {
@@ -422,17 +472,164 @@ private struct DeckButtonEditor: View {
                 }
                 Spacer()
                 Button("Abbrechen", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Sichern") {
-                    button.title = String(button.title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(48))
-                    deck.save(button)
-                    dismiss()
-                }.keyboardShortcut(.defaultAction).disabled(!button.valid)
+                Button("Sichern") { save() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!button.valid || importing || (button.mark == .image && button.artwork == nil)
+                              || ((button.mark ?? .symbol) == .symbol && !symbolAvailable))
             }
             .padding(16)
         }
         .frame(width: 620, height: 540)
         .confirmationDialog("Diese Taste entfernen?", isPresented: $confirmDelete) {
             Button("Entfernen", role: .destructive) { deck.remove(button.id); dismiss() }
+        }
+    }
+
+    private var appearance: some View {
+        Section("Aussehen") {
+            TextField("Name", text: $button.title)
+            Picker("Tastengröße", selection: Binding(
+                get: { button.tileSize }, set: { button.size = $0 }
+            )) {
+                ForEach(DeckTileSize.allCases) { size in Text(size.title).tag(size) }
+            }
+            Picker("Farbpalette", selection: $button.color) {
+                ForEach(DeckColor.allCases) { color in Label(color.title, systemImage: "circle.fill").tag(color) }
+            }
+            HStack {
+                ColorPicker("Eigene Akzentfarbe", selection: Binding(
+                    get: { button.accent.flatMap(DeckHexColor.packedRGB).map(Color.init(rgb:)) ?? palette.tint(button.color) },
+                    set: { button.accent = $0.deckHex }
+                ), supportsOpacity: false)
+                Button("Zurücksetzen") { button.accent = nil }.disabled(button.accent == nil)
+            }
+        }
+    }
+
+    private var palette: DeckPalette { DeckPalette(theme: deck.configuration.theme ?? .studio) }
+
+    private var artworkSettings: some View {
+        Section("Icon und Bild") {
+            Picker("Darstellung", selection: Binding(
+                get: { button.mark ?? .symbol }, set: { button.mark = $0 }
+            )) {
+                ForEach(DeckMark.allCases) { mark in Text(mark.title).tag(mark) }
+            }
+            switch button.mark ?? .symbol {
+            case .symbol:
+                Menu("Symbole durchsuchen") {
+                    ForEach(DeckButton.symbols, id: \.self) { symbol in
+                        Button(symbol, systemImage: symbol) { button.symbol = symbol }
+                    }
+                }
+                TextField("SF-Symbolname", text: $button.symbol, prompt: Text("bolt.fill"))
+                if !symbolAvailable {
+                    Text("Dieses Systemsymbol ist auf dem Mac nicht verfügbar.").foregroundStyle(.orange)
+                }
+            case .image:
+                Picker("Bildposition", selection: Binding(
+                    get: { button.artworkPlacement ?? .icon }, set: { button.artworkPlacement = $0 }
+                )) {
+                    ForEach(DeckArtworkPlacement.allCases) { position in Text(position.title).tag(position) }
+                }
+                artworkDropZone
+            case .placeholder:
+                TextField("Text oder Emoji", text: Binding(
+                    get: { button.placeholder ?? "" }, set: { button.placeholder = String($0.prefix(6)) }
+                ), prompt: Text("Leer für Initialen"))
+            case .none:
+                EmptyView()
+            }
+            if (button.mark ?? .symbol) != .none && (button.mark != .image || button.artwork != nil) {
+                preview
+            }
+            if let artworkError { Text(artworkError).foregroundStyle(.orange).textSelection(.enabled) }
+        }
+    }
+
+    private var symbolAvailable: Bool {
+        NSImage(systemSymbolName: button.symbol.trimmingCharacters(in: .whitespacesAndNewlines),
+                accessibilityDescription: nil) != nil
+    }
+
+    private var preview: some View {
+        let tint = button.accent.flatMap(DeckHexColor.packedRGB).map(Color.init(rgb:)) ?? palette.tint(button.color)
+        return HStack(spacing: 10) {
+            DeckTileMark(button: button, tint: tint, edge: 40, draft: imported?.data,
+                         animate: deck.configuration.animateArtwork ?? true)
+            Text(button.title.isEmpty ? "Vorschau" : button.title)
+                .font(.system(.headline, design: palette.design))
+                .foregroundStyle(palette.ink)
+            Spacer()
+        }
+        .padding(8)
+        .background(palette.surface, in: RoundedRectangle(cornerRadius: palette.radius))
+    }
+
+    private var artworkDropZone: some View {
+        HStack {
+            Button("Bild oder GIF wählen …", systemImage: "photo.badge.plus") { chooseArtwork() }.disabled(importing)
+            if importing { ProgressView().controlSize(.small) }
+            Spacer()
+            if button.artwork != nil {
+                Button("Bild entfernen", systemImage: "xmark") {
+                    imported = nil
+                    button.artwork = nil
+                    button.mark = .symbol
+                }
+                .labelStyle(.iconOnly).help("Bild entfernen")
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity)
+        .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+        .dropDestination(for: URL.self) { urls, _ in
+            guard urls.count == 1, let url = urls.first, url.isFileURL, !importing else { return false }
+            importArtwork(url)
+            return true
+        }
+    }
+
+    private func chooseArtwork() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        guard let window = NSApp.keyWindow else { return }
+        panel.beginSheetModal(for: window) { response in
+            if response == .OK, let url = panel.url { importArtwork(url) }
+        }
+    }
+
+    private func importArtwork(_ url: URL) {
+        importing = true
+        artworkError = nil
+        Task {
+            defer { importing = false }
+            do {
+                let artwork = try await Task.detached(priority: .userInitiated) {
+                    try DeckArtworkStore.prepare(url)
+                }.value
+                imported = artwork
+                button.artwork = artwork.artwork
+                button.mark = .image
+            } catch {
+                artworkError = error.localizedDescription
+            }
+        }
+    }
+
+    private func save() {
+        guard (button.mark ?? .symbol) != .symbol || symbolAvailable else { return }
+        do {
+            if let imported, imported.artwork == button.artwork { try DeckArtworkStore.install(imported) }
+            button.title = String(button.title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(48))
+            button.symbol = symbolAvailable ? button.symbol.trimmingCharacters(in: .whitespacesAndNewlines) : "photo"
+            deck.save(button)
+            deck.discardArtworkIfUnused(imported?.artwork)
+            dismiss()
+        } catch {
+            artworkError = error.localizedDescription
         }
     }
 
@@ -505,18 +702,5 @@ private struct DeckButtonEditor: View {
         guard let index = button.steps.firstIndex(where: { $0.id == id }),
               button.steps.indices.contains(index + amount) else { return }
         button.steps.swapAt(index, index + amount)
-    }
-}
-
-private extension DeckColor {
-    var tint: Color {
-        switch self {
-        case .blue: return .cyan
-        case .purple: return .purple
-        case .green: return .mint
-        case .orange: return .orange
-        case .pink: return .pink
-        case .gray: return .gray
-        }
     }
 }

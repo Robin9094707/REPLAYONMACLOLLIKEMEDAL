@@ -23,6 +23,8 @@ final class DeckController: ObservableObject {
     @Published private(set) var readings: [UUID: Reading] = [:]
     @Published private(set) var runs: [UUID: Run] = [:]
     @Published private(set) var shareRequest: DeckButton?
+    @Published private(set) var widgetRequests: [UUID: Int] = [:]
+    private var scriptResults: [UUID: (DeckScriptDefinition, DeckScriptEngine.Output)] = [:]
 
     struct Reading {
         let host: String
@@ -67,7 +69,7 @@ final class DeckController: ObservableObject {
     }
 
     private func updateWidgetSampling() {
-        if localVisible && configuration.buttons.contains(where: { $0.widget == .system }) {
+        if localVisible && configuration.buttons.contains(where: { $0.widget == .system || $0.widget == .script }) {
             SystemMonitor.shared.acquire("deck", perApp: false)
         } else {
             SystemMonitor.shared.release("deck")
@@ -77,7 +79,10 @@ final class DeckController: ObservableObject {
     func save(_ item: DeckButton) {
         guard item.valid, item.steps.count <= Self.stepLimit else { return }
         if let index = configuration.buttons.firstIndex(where: { $0.id == item.id }) {
+            let old = configuration.buttons[index]
+            if old.scriptWidget != item.scriptWidget { scriptResults[item.id] = nil }
             configuration.buttons[index] = item
+            if old.artwork?.id != item.artwork?.id { discardArtworkIfUnused(old.artwork) }
         } else if configuration.buttons.count < Self.buttonLimit {
             configuration.buttons.append(item)
         }
@@ -85,10 +90,19 @@ final class DeckController: ObservableObject {
 
     func remove(_ id: UUID) {
         guard runs[id]?.running != true else { return }
+        let artwork = configuration.buttons.first(where: { $0.id == id })?.artwork
         configuration.buttons.removeAll { $0.id == id }
+        discardArtworkIfUnused(artwork)
+        widgetRequests[id] = nil
+        scriptResults[id] = nil
         readings[id] = nil
         lastQueries[id] = nil
         runs[id] = nil
+    }
+
+    func discardArtworkIfUnused(_ artwork: DeckArtwork?) {
+        guard let artwork, !configuration.buttons.contains(where: { $0.artwork?.id == artwork.id }) else { return }
+        DeckArtworkStore.remove(artwork)
     }
 
     func move(_ id: UUID, by offset: Int) {
@@ -109,7 +123,7 @@ final class DeckController: ObservableObject {
 
     func activate(_ button: DeckButton) {
         if let widget = button.widget {
-            activate(widget)
+            activate(widget, for: button.id)
             return
         }
         if button.serverStatus {
@@ -174,7 +188,7 @@ final class DeckController: ObservableObject {
                 switch type {
                 case "deckRun":
                     if let button = configuration.buttons.first(where: { $0.id == buttonID }), button.remoteAllowed {
-                        if let widget = button.widget { activate(widget) } else { run(button, share: false) }
+                        if let widget = button.widget { activate(widget, for: button.id) } else { run(button, share: false) }
                     }
                 case "deckSave": saveFromIPad(message, buttonID: buttonID)
                 case "deckMove":
@@ -303,11 +317,30 @@ final class DeckController: ObservableObject {
         return reading
     }
 
-    private func activate(_ widget: DeckWidget) {
+    private func activate(_ widget: DeckWidget, for id: UUID) {
         if widget == .replay && AppState.shared.canSaveClip { AppState.shared.saveClip() }
+        if widget == .script { widgetRequests[id, default: 0] &+= 1 }
     }
 
-    func widgetText(_ widget: DeckWidget) -> String {
+    func recordScriptResult(_ output: DeckScriptEngine.Output, definition: DeckScriptDefinition, for id: UUID) {
+        guard configuration.buttons.contains(where: { $0.id == id && $0.scriptWidget == definition }) else { return }
+        scriptResults[id] = (definition, output)
+    }
+
+    func scriptMetrics() -> DeckScriptEngine.Metrics {
+        let app = AppState.shared
+        let system = SystemMonitor.shared.snapshot
+        let server = configuration.buttons.first { $0.serverStatus && $0.serverHost.lowercased() == "simplexsmp.eu" }
+        let count = server.flatMap { reading(for: $0)?.players }
+        return DeckScriptEngine.Metrics(
+            cpuPercent: Int(system.cpuUsage * 100), memoryPercent: Int(system.memoryFraction * 100),
+            diskFreeGB: Double(system.diskFree) / 1_000_000_000, replaySeconds: Int(app.bufferedSeconds),
+            recording: ScreenRecorder.shared.isRecording, time: Date.now.timeIntervalSince1970,
+            simplexSMP: count.map { .init(online: $0.online, max: $0.max) }
+        )
+    }
+
+    func widgetText(_ widget: DeckWidget, buttonID: UUID) -> String {
         let app = AppState.shared
         let system = SystemMonitor.shared.snapshot
         switch widget {
@@ -315,6 +348,7 @@ final class DeckController: ObservableObject {
         case .system: return "CPU \(Int(system.cpuUsage * 100)) % · RAM \(Int(system.memoryFraction * 100)) %"
         case .replay: return app.isRecording ? "\(Int(app.bufferedSeconds)) s im Puffer" : "Replay-Puffer aus"
         case .recording: return ScreenRecorder.shared.isRecording ? "Aufnahme läuft" : "Keine Bildschirmaufnahme"
+        case .script: return scriptResults[buttonID]?.1.value ?? scriptResults[buttonID]?.1.detail ?? "JavaScript-Widget"
         }
     }
 
@@ -463,12 +497,12 @@ final class DeckController: ObservableObject {
             message["buttons"] = configuration.buttons.map { button -> [String: Any] in
                 var data: [String: Any] = ["id": button.id.uuidString, "title": button.title,
                                           "symbol": button.symbol, "color": button.color.rawValue,
-                                          "enabled": button.widget.map { $0.hasAction } ?? (button.serverStatus || button.remoteAllowed),
+                                          "enabled": button.widget.map { $0 == .replay } ?? (button.serverStatus || button.remoteAllowed),
                                           "server": button.serverStatus]
                 if button.serverStatus {
                     data["text"] = reading(for: button)?.text ?? "Status wird geladen …"
                 } else if let widget = button.widget {
-                    data["text"] = widgetText(widget)
+                    data["text"] = widgetText(widget, buttonID: button.id)
                 } else if let run = runs[button.id] {
                     data["run"] = run.id.uuidString
                     data["text"] = run.text

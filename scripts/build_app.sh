@@ -17,6 +17,7 @@ swift --version
 DECK_TEST_DIR="$(mktemp -d)"
 trap 'rm -rf "$DECK_TEST_DIR"' EXIT
 swiftc Sources/SimplexRecorder/Deck/DeckModels.swift \
+  Sources/SimplexRecorder/Deck/DeckCustomization.swift \
   Sources/SimplexRecorder/Deck/MinecraftStatusPacket.swift scripts/test_deck.swift \
   -o "$DECK_TEST_DIR/deck-tests"
 "$DECK_TEST_DIR/deck-tests"
@@ -28,8 +29,10 @@ swift build -c release "${ARCH_FLAGS[@]}"
 BIN_DIR="$(swift build -c release "${ARCH_FLAGS[@]}" --show-bin-path)"
 
 rm -rf "$DIST"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Helpers"
 cp "$BIN_DIR/$EXEC_NAME" "$APP/Contents/MacOS/$EXEC_NAME"
+cp "$BIN_DIR/SimplexWidgetRunner" "$APP/Contents/Helpers/SimplexWidgetRunner"
+./scripts/test_widget_runner.sh "$APP/Contents/Helpers/SimplexWidgetRunner"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$APP/Contents/Info.plist"
@@ -51,8 +54,9 @@ else
 fi
 
 echo "▶︎ Signing (ad-hoc)"
-codesign --force --deep --sign - --identifier com.simplex.recorder "$APP"
-codesign --verify --verbose "$APP"
+codesign --force --sign - --identifier com.simplex.recorder.widget-runner "$APP/Contents/Helpers/SimplexWidgetRunner"
+codesign --force --sign - --identifier com.simplex.recorder "$APP"
+codesign --verify --deep --verbose "$APP"
 lipo -info "$APP/Contents/MacOS/$EXEC_NAME" || true
 
 echo "▶︎ Packaging"

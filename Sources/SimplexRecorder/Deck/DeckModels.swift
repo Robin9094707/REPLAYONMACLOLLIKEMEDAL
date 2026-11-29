@@ -100,6 +100,12 @@ struct DeckButton: Codable, Identifiable {
     var steps: [DeckStep] = [DeckStep()]
     var size: DeckTileSize?
     var widget: DeckWidget?
+    var artwork: DeckArtwork?
+    var artworkPlacement: DeckArtworkPlacement?
+    var mark: DeckMark?
+    var placeholder: String?
+    var accent: String?
+    var scriptWidget: DeckScriptDefinition?
 
     var tileSize: DeckTileSize { size ?? .standard }
     var serverHost: String { host.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -111,6 +117,7 @@ struct DeckButton: Codable, Identifiable {
                 && serverHost.rangeOfCharacter(from: .whitespacesAndNewlines) == nil
                 && !serverHost.contains("/") && !serverHost.contains("@")
         }
+        if widget == .script { return scriptWidget?.valid == true }
         if widget != nil { return true }
         return !steps.isEmpty && steps.allSatisfy { step in
             guard step.action.isValid(step.input) else { return false }
@@ -137,6 +144,8 @@ struct DeckConfiguration: Codable {
     var sharing = DeckSharing.ask
     var shareScreen = false
     var tileDensity: DeckTileDensity?
+    var theme: DeckTheme?
+    var animateArtwork: Bool?
 }
 
 enum DeckTileSize: String, Codable, CaseIterable, Identifiable {
@@ -186,7 +195,7 @@ enum DeckTileDensity: String, Codable, CaseIterable, Identifiable {
 }
 
 enum DeckWidget: String, Codable, CaseIterable, Identifiable {
-    case clock, system, replay, recording
+    case clock, system, replay, recording, script
     var id: Self { self }
 
     var title: String {
@@ -195,6 +204,7 @@ enum DeckWidget: String, Codable, CaseIterable, Identifiable {
         case .system: return "CPU, RAM & Speicher"
         case .replay: return "Replay-Puffer"
         case .recording: return "Bildschirmaufnahme"
+        case .script: return "JavaScript-Widget"
         }
     }
 
@@ -204,10 +214,11 @@ enum DeckWidget: String, Codable, CaseIterable, Identifiable {
         case .system: return "cpu"
         case .replay: return "film"
         case .recording: return "record.circle"
+        case .script: return "terminal.fill"
         }
     }
 
-    var hasAction: Bool { self == .replay }
+    var hasAction: Bool { self == .replay || self == .script }
 }
 
 enum DeckGridPlan {
