@@ -103,6 +103,8 @@ struct DeckButton: Codable, Identifiable {
     var artwork: DeckArtwork?
     var artworkPlacement: DeckArtworkPlacement?
     var mark: DeckMark?
+    var showTitle: Bool?
+    var largeIcon: Bool?
     var placeholder: String?
     var accent: String?
     var scriptWidget: DeckScriptDefinition?

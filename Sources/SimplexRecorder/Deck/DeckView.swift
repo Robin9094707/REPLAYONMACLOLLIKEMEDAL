@@ -186,6 +186,7 @@ struct DeckView: View {
                     tileLabel(button, run: run)
                 }
                 .buttonStyle(DeckTilePressStyle())
+                .accessibilityLabel(button.title)
                 .disabled(!editMode && run?.running == true)
             } else {
                 tileLabel(button, run: run)
@@ -219,13 +220,17 @@ struct DeckView: View {
         let scaledHeight = button.tileSize.height * density.scale
         let height = button.widget != nil ? max(scaledHeight, 125) : max(scaledHeight, 86)
         let corners = RoundedRectangle(cornerRadius: palette.radius)
+        let showsTitle = button.showTitle ?? true
+        let hasDetails = button.widget != nil || button.serverStatus || run != nil
         return VStack(alignment: .leading, spacing: 6) {
             tileTop(button, run: run, tint: tint, covered: cover != nil)
             Spacer(minLength: 1)
-            Text(button.title)
-                .font(.system(button.tileSize == .small ? .subheadline : .headline,
-                              design: palette.design, weight: .semibold))
-                .lineLimit(2).multilineTextAlignment(.leading)
+            if showsTitle {
+                Text(button.title)
+                    .font(.system(button.tileSize == .small ? .subheadline : .headline,
+                                  design: palette.design, weight: .semibold))
+                    .lineLimit(2).multilineTextAlignment(.leading)
+            }
             tileDetails(button, run: run, tint: tint, roomy: roomy)
         }
         .padding(button.tileSize == .small ? 10 : 12)
@@ -237,8 +242,10 @@ struct DeckView: View {
                 palette.surface
                 if let cover {
                     DeckArtworkView(artwork: cover, fill: true, animate: animateArtwork)
-                    LinearGradient(colors: [.black.opacity(0.22), .black.opacity(0.85)],
-                                   startPoint: .top, endPoint: .bottom)
+                    if showsTitle || hasDetails {
+                        LinearGradient(colors: [.black.opacity(0.14), .black.opacity(0.82)],
+                                       startPoint: .top, endPoint: .bottom)
+                    }
                 } else if palette.theme == .blocks {
                     VStack(spacing: 0) {
                         Rectangle().fill(tint.opacity(0.38)).frame(height: 4)
@@ -261,8 +268,9 @@ struct DeckView: View {
         if showsMark || showsStatus {
             HStack {
                 if showsMark {
-                    DeckTileMark(button: button, tint: tint, edge: button.tileSize == .small ? 26 : 35,
-                                 animate: animateArtwork)
+                    let edge: CGFloat = button.largeIcon == true ? (button.tileSize == .small ? 38 : 50)
+                        : (button.tileSize == .small ? 26 : 35)
+                    DeckTileMark(button: button, tint: tint, edge: edge, animate: animateArtwork)
                 }
                 Spacer()
                 if editMode {
@@ -488,6 +496,9 @@ private struct DeckButtonEditor: View {
     private var appearance: some View {
         Section("Aussehen") {
             TextField("Name", text: $button.title)
+            Toggle("Titel auf der Taste anzeigen", isOn: Binding(
+                get: { button.showTitle ?? true }, set: { button.showTitle = $0 }
+            ))
             Picker("Tastengröße", selection: Binding(
                 get: { button.tileSize }, set: { button.size = $0 }
             )) {
@@ -541,6 +552,11 @@ private struct DeckButtonEditor: View {
                 EmptyView()
             }
             if (button.mark ?? .symbol) != .none && (button.mark != .image || button.artwork != nil) {
+                if button.mark != .image || button.artworkPlacement != .cover {
+                    Toggle("Großes Icon", isOn: Binding(
+                        get: { button.largeIcon ?? false }, set: { button.largeIcon = $0 }
+                    ))
+                }
                 preview
             }
             if let artworkError { Text(artworkError).foregroundStyle(.orange).textSelection(.enabled) }
@@ -552,18 +568,33 @@ private struct DeckButtonEditor: View {
                 accessibilityDescription: nil) != nil
     }
 
+    @ViewBuilder
     private var preview: some View {
         let tint = button.accent.flatMap(DeckHexColor.packedRGB).map(Color.init(rgb:)) ?? palette.tint(button.color)
-        return HStack(spacing: 10) {
-            DeckTileMark(button: button, tint: tint, edge: 40, draft: imported?.data,
-                         animate: deck.configuration.animateArtwork ?? true)
-            Text(button.title.isEmpty ? "Vorschau" : button.title)
-                .font(.system(.headline, design: palette.design))
-                .foregroundStyle(palette.ink)
-            Spacer()
+        let title = button.title.isEmpty ? "Vorschau" : button.title
+        if button.mark == .image, button.artworkPlacement == .cover, let art = button.artwork {
+            DeckArtworkView(artwork: art, draft: imported?.data, fill: true, animate: deck.configuration.animateArtwork ?? true)
+                .overlay(alignment: .bottomLeading) {
+                    if button.showTitle ?? true {
+                        Text(title).font(.headline).foregroundStyle(.white).padding(9)
+                            .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 5))
+                            .padding(8)
+                    }
+                }
+                .frame(height: 105)
+                .clipShape(RoundedRectangle(cornerRadius: palette.radius))
+        } else {
+            HStack(spacing: 10) {
+                DeckTileMark(button: button, tint: tint, edge: button.largeIcon == true ? 50 : 35, draft: imported?.data,
+                             animate: deck.configuration.animateArtwork ?? true)
+                if button.showTitle ?? true {
+                    Text(title).font(.system(.headline, design: palette.design)).foregroundStyle(palette.ink)
+                }
+                Spacer()
+            }
+            .padding(8)
+            .background(palette.surface, in: RoundedRectangle(cornerRadius: palette.radius))
         }
-        .padding(8)
-        .background(palette.surface, in: RoundedRectangle(cornerRadius: palette.radius))
     }
 
     private var artworkDropZone: some View {

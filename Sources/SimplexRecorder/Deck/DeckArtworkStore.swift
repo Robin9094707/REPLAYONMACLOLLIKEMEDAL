@@ -47,10 +47,14 @@ enum DeckArtworkStore {
         let frames = CGImageSourceGetCount(source)
         guard frames > 0 else { throw Failure.unreadable }
         if type == .gif && frames > 1 {
-            guard frames <= 200, size.width <= 1_024, size.height <= 1_024,
-                  size.width * size.height * frames <= 24_000_000 else { throw Failure.tooLarge }
+            guard input.count >= 10 else { throw Failure.unreadable }
+            // The GIF logical screen is the canvas for all frames. Optimized frames can be smaller.
+            let width = Int(input[6]) | Int(input[7]) << 8
+            let height = Int(input[8]) | Int(input[9]) << 8
+            guard width > 0, height > 0, frames <= 200, width <= 1_024, height <= 1_024,
+                  width * height * frames <= 24_000_000 else { throw Failure.tooLarge }
             return Import(artwork: DeckArtwork(id: UUID(), format: .gif,
-                                               aspect: Double(size.width) / Double(size.height)), data: input)
+                                               aspect: Double(width) / Double(height)), data: input)
         }
 
         guard size.width <= 24_000, size.height <= 24_000, size.width * size.height <= 100_000_000 else {
@@ -62,8 +66,8 @@ enum DeckArtworkStore {
             kCGImageSourceThumbnailMaxPixelSize: 1_024
         ]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { throw Failure.unreadable }
-        let png = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(png, UTType.png.identifier as CFString, 1, nil) else {
+        guard let png = CFDataCreateMutable(nil, 0),
+              let destination = CGImageDestinationCreateWithData(png, UTType.png.identifier as CFString, 1, nil) else {
             throw Failure.unreadable
         }
         CGImageDestinationAddImage(destination, image, nil)

@@ -8,6 +8,7 @@ Der Nutzer spricht **Deutsch**; alle UI-Texte sind Deutsch. Builds laufen aussch
 |---|---|---|
 | **Simplex Suite** (macOS-Menüleisten-App, ehem. „Simplex Recorder“) | `Sources/SimplexRecorder/` | Swift 5-Modus, SwiftPM, macOS 14+, Bundle-ID `com.simplex.recorder` (bleibt so, damit Einstellungen erhalten bleiben) |
 | Virtueller Bildschirm (ObjC-Brücke) | `Sources/VirtualDisplayBridge/` | private `CGVirtualDisplay`-Klassen, per `NSClassFromString` geladen |
+| JavaScript-Widget-Laufzeit | `Sources/SimplexWidgetRunner/` | JavaScriptCore-Hilfsprozess in `Contents/Helpers`. Widget-Daten über stdin, JSON-Ausgabe über stdout. |
 | **Simplex Remote** (iOS-App) | `iOS/SimplexRemote/`, `iOS/project.yml` | SwiftUI, iOS 17+, XcodeGen, Liquid Glass via `#if compiler(>=6.2)` + `glassEffect` |
 | **Relay-Server** | `server/relay.py` | Python 3 + aiohttp, für CubeCoders AMP („Python App Runner“) |
 | Fertige Dateien zum Download | `downloads/` | DMG/ZIP/IPA/relay.py – nach jedem Release aktualisieren |
@@ -20,6 +21,7 @@ Der Nutzer spricht **Deutsch**; alle UI-Texte sind Deutsch. Builds laufen aussch
 - `Core/ScreenRecorder.swift`: klassische Bildschirm-/Bereichsaufnahme (⌥⇧R).
 - `Views/ClipEditor.swift`: eingebauter Player mit Zuschneiden (AVPlayerView).
 - `Suite/*`: Dashboard-Daten (SystemMonitor, Temperatur via IOHID), Taskmanager, Cleaner/Deinstaller, Launcher (Windows-Taste), Windows-Tastatur (CGEvent-Tap), Rotes-X-beendet, Dock-Vorschau.
+- `Deck/*`: Tasten und Makros, Sidecar-Fensterplatzierung, Themes, importierte Icons und JavaScript-Widgets. Bilddateien liegen in `~/Library/Application Support/SimplexSuite/Deck Artwork`.
 - `App/GameWindowAssistant.swift`: Fenster an Ränder einrasten (Spiele oder alle Apps).
 - `Remote/*`: RemoteAgent (WebSocket zum Relay, E2E AES-GCM, Status, Streaming H.264 mit Frame-Acks + adaptiver Bitrate), InputInjector (CGEvent), RemoteActions, ClipUploader (H.264-Umwandlung, Upload, Links).
 - `Core/LaunchAgentManager.swift`: LaunchAgent mit `KeepAlive=true`; nur „Beenden“ im eigenen Menü stoppt die App.
