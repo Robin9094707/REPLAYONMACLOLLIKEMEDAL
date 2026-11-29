@@ -5,7 +5,7 @@
 (Früher „Simplex Recorder“. Einstellungen werden übernommen.)
 Die App läuft unauffällig in der Menüleiste und nimmt im Hintergrund auf, sobald ein Spiel läuft (z. B. **Minecraft Java Edition**). Ein Tastendruck speichert die **letzten 30 Sekunden** als Clip.
 
-[Simplex Suite 1.0.41 für macOS und Simplex Remote Build 41 für iPhone und iPad herunterladen](downloads/README.md)
+[Simplex Suite 1.0.42 für macOS und Simplex Remote für iPhone und iPad herunterladen](downloads/README.md)
 
 ## 📱 Remote-Zugang mit Simplex Remote für iPhone und iPad
 
