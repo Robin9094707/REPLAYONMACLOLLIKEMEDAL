@@ -21,7 +21,7 @@ Der Nutzer spricht **Deutsch**; alle UI-Texte sind Deutsch. Builds laufen aussch
 - `Core/ScreenRecorder.swift`: klassische Bildschirm-/Bereichsaufnahme (⌥⇧R).
 - `Views/ClipEditor.swift`: eingebauter Player mit Zuschneiden (AVPlayerView).
 - `Suite/*`: Dashboard-Daten (SystemMonitor, Temperatur via IOHID), Taskmanager, Cleaner/Deinstaller, Launcher (Windows-Taste), Windows-Tastatur (CGEvent-Tap), Rotes-X-beendet, Dock-Vorschau.
-- `Deck/*`: Tasten und Makros, Sidecar-Fensterplatzierung, Themes, importierte Icons und JavaScript-Widgets. Bilddateien liegen in `~/Library/Application Support/SimplexSuite/Deck Artwork`.
+- `Deck/*`: Tasten und Makros, persistente Rasterpositionen, Sidecar-Fensterplatzierung, Theme-Editor, Bildkacheln und JavaScript-Widgets. Die System-Widgets nutzen einen gemeinsamen Sampler. Das Musik-Widget verwendet macOS-Medientasten. Bilddateien liegen in `~/Library/Application Support/SimplexSuite/Deck Artwork`.
 - `App/GameWindowAssistant.swift`: Fenster an Ränder einrasten (Spiele oder alle Apps).
 - `Remote/*`: RemoteAgent (WebSocket zum Relay, E2E AES-GCM, Status, Streaming H.264 mit Frame-Acks + adaptiver Bitrate), InputInjector (CGEvent), RemoteActions, ClipUploader (H.264-Umwandlung, Upload, Links).
 - `Core/LaunchAgentManager.swift`: LaunchAgent mit `KeepAlive=true`; nur „Beenden“ im eigenen Menü stoppt die App.
