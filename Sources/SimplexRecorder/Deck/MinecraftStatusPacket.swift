@@ -12,10 +12,17 @@ enum MinecraftStatusPacket {
 
     static func request(host: String, port: UInt16) -> Data {
         let name = Array(host.utf8)
-        let handshake = [UInt8(0)] + varInt(UInt32.max) + varInt(UInt32(name.count))
-            + name + [UInt8(port >> 8), UInt8(port & 255), 1]
+        var handshake: [UInt8] = [0]
+        handshake += varInt(UInt32.max)
+        handshake += varInt(UInt32(name.count))
+        handshake += name
+        handshake += [UInt8(port >> 8), UInt8(port & 255), 1]
         // A ping follows the status request because some servers wait for both packets.
-        return Data(varInt(UInt32(handshake.count)) + handshake + [1, 0, 9, 1] + Array(repeating: 0, count: 8))
+        var request = Data(varInt(UInt32(handshake.count)))
+        request.append(contentsOf: handshake)
+        request.append(contentsOf: [1, 0, 9, 1])
+        request.append(contentsOf: Array(repeating: 0, count: 8))
+        return request
     }
 
     static func response(in bytes: [UInt8]) throws -> MinecraftPlayers? {

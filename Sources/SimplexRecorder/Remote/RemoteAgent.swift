@@ -302,7 +302,7 @@ final class RemoteAgent: ObservableObject {
             DiagnosticsLog.write("remote: unlock requested")
             injector.unlock(password: pw)
             toast("Mac wird entsperrt …")
-        case "deckHello", "deckBye", "deckRun":
+        case "deckHello", "deckBye", "deckRun", "deckPreviewReady":
             DeckController.shared.handle(type, message: msg)
         case "status":
             sendStatus()

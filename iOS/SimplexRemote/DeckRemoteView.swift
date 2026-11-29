@@ -76,10 +76,10 @@ struct DeckRemoteView: View {
                         HStack(spacing: 0) {
                             grid(status)
                             Divider()
-                            DeckPreview(session: preview).frame(width: geometry.size.width * 0.40)
+                            DeckPreview(session: preview, ready: reportReady).frame(width: geometry.size.width * 0.40)
                         }
                     } else {
-                        if let preview { DeckPreview(session: preview).frame(height: min(260, geometry.size.height * 0.33)) }
+                        if let preview { DeckPreview(session: preview, ready: reportReady).frame(height: min(260, geometry.size.height * 0.33)) }
                         grid(status)
                     }
                 } else {
@@ -254,6 +254,10 @@ struct DeckRemoteView: View {
         }
     }
 
+    private func reportReady() {
+        if let run = store.deckPreviewRun { store.previewReady(for: run, on: mac) }
+    }
+
     private func openPreview() {
         guard store.videoHandler == nil, status?.locked != true else { return }
         let session = RemoteSession(mac: mac, store: store, mode: .mirror, quality: .balanced)
@@ -281,6 +285,7 @@ private struct DeckPressStyle: ButtonStyle {
 @MainActor
 private struct DeckPreview: View {
     @ObservedObject var session: RemoteSession
+    let ready: () -> Void
 
     var body: some View {
         ZStack {
@@ -292,5 +297,8 @@ private struct DeckPreview: View {
         }
         .clipped()
         .accessibilityLabel("Live-Vorschau des Mac-Bildschirms")
+        .onChange(of: session.connecting, initial: true) { _, connecting in
+            if !connecting { ready() }
+        }
     }
 }

@@ -429,6 +429,12 @@ final class MacStore: ObservableObject {
         return true
     }
 
+    func previewReady(for run: String, on mac: PairedMac) {
+        guard deckForeground, deckMac?.id == mac.id, serverState(for: mac) == .connected,
+              let token = deckStates[mac.id]?.token else { return }
+        send(["t": "deckPreviewReady", "client": deckClient, "token": token, "run": run], to: mac)
+    }
+
     private func handleDeck(_ macID: String, _ json: [String: Any]) {
         guard deckForeground, json["client"] as? String == deckClient, deckPresenceMac?.id == macID else { return }
         switch json["t"] as? String {

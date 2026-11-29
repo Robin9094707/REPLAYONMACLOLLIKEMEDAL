@@ -28,8 +28,10 @@ enum DeckSmokeTest {
 
         let host = "simplexsmp.eu"
         let query = MinecraftStatusPacket.request(host: host, port: 25565)
-        let expected: [UInt8] = [UInt8(host.utf8.count + 10), 0, 255, 255, 255, 255, 15, UInt8(host.utf8.count)]
-            + Array(host.utf8) + [99, 221, 1, 1, 0, 9, 1] + Array(repeating: 0, count: 8)
+        var expected: [UInt8] = [UInt8(host.utf8.count + 10), 0, 255, 255, 255, 255, 15, UInt8(host.utf8.count)]
+        expected += host.utf8
+        expected += [99, 221, 1, 1, 0, 9, 1]
+        expected += Array(repeating: 0, count: 8)
         precondition(Array(query) == expected)
 
         let json = Array(#"{"players":{"online":13,"max":60}}"#.utf8)

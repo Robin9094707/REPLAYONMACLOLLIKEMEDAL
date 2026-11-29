@@ -45,6 +45,7 @@ final class DeckController: ObservableObject {
     private var peers: [UUID: DeckPeer] = [:]
     private var localVisible = false
     private var maintenance: Task<Void, Never>?
+    private var pendingPreviews: [UUID: UUID] = [:]
     private var queries: Set<UUID> = []
     private var lastQueries: [UUID: TimeInterval] = [:]
     private var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
@@ -131,6 +132,12 @@ final class DeckController: ObservableObject {
             sendSnapshot(to: client)
             refreshServers()
             maintain()
+        case "deckPreviewReady":
+            guard let peer = peers[client], peer.isReachable(at: uptime),
+                  (message["token"] as? String).flatMap(UUID.init(uuidString:)) == peer.token,
+                  let run = (message["run"] as? String).flatMap(UUID.init(uuidString:)),
+                  pendingPreviews[run] == client else { return }
+            pendingPreviews[run] = nil
         case "deckRun":
             guard var peer = peers[client], peer.isReachable(at: uptime), peer.visible,
                   let token = (message["token"] as? String).flatMap(UUID.init(uuidString:)),
@@ -151,6 +158,7 @@ final class DeckController: ObservableObject {
 
     func connectionReset() {
         peers.removeAll()
+        pendingPreviews.removeAll()
         updatePresence()
     }
 
@@ -222,7 +230,10 @@ final class DeckController: ObservableObject {
         if share && remoteConnected && remoteAllowed {
             let screen = configuration.shareScreen && !RemoteAgent.shared.streaming && Permissions.hasScreenRecording
             let targets = activePeers
-            let previewTarget = screen ? targets.max(by: { $0.value.lastSeen < $1.value.lastSeen })?.key : nil
+            let previewTarget = screen && pendingPreviews.isEmpty
+                ? targets.max(by: { $0.value.lastSeen < $1.value.lastSeen })?.key
+                : nil
+            pendingPreviews[id] = previewTarget
             for client in targets.keys {
                 RemoteAgent.shared.sendDeck(["t": "deckOffer", "client": client.uuidString,
                                              "run": id.uuidString, "screen": client == previewTarget])
@@ -231,6 +242,12 @@ final class DeckController: ObservableObject {
         publish()
 
         Task {
+            // Start the macro once the iPad shows its first frame, or continue if it cannot open the preview.
+            for _ in 0..<30 {
+                guard pendingPreviews[id] != nil else { break }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            pendingPreviews[id] = nil
             do {
                 for (index, step) in button.steps.enumerated() {
                     runs[button.id]?.text = total > 1 ? "\(index + 1)/\(total) · \(step.action.title)" : step.action.title
@@ -280,9 +297,9 @@ final class DeckController: ObservableObject {
             }
             let interpreter: String?
             switch file.pathExtension.lowercased() {
-            case "sh": interpreter = "/bin/bash"
-            case "zsh": interpreter = "/bin/zsh"
             case "scpt", "applescript": interpreter = "/usr/bin/osascript"
+            case "sh" where !FileManager.default.isExecutableFile(atPath: file.path): interpreter = "/bin/bash"
+            case "zsh" where !FileManager.default.isExecutableFile(atPath: file.path): interpreter = "/bin/zsh"
             default: interpreter = nil
             }
             let executable = interpreter.map(URL.init(fileURLWithPath:)) ?? file
