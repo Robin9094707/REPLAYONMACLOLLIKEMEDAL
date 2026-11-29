@@ -20,6 +20,9 @@ enum DeckArtworkSmokeTest {
         precondition(animated.data == gif)
         let frames = CGImageSourceCreateWithData(animated.data as CFData, nil).map(CGImageSourceGetCount)
         precondition(frames == 2)
+        let firstFrame = DeckArtworkStore.still(for: animated.artwork, draft: animated.data, pixels: 96)
+        precondition(firstFrame?.width == 6 && firstFrame?.height == 4)
+        precondition(DeckArtworkStore.previewSize(145) == 192)
         try Data([0, 1, 2]).write(to: pngURL)
         do {
             _ = try DeckArtworkStore.prepare(pngURL)

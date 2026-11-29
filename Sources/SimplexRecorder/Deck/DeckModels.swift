@@ -78,7 +78,9 @@ struct DeckStep: Codable, Identifiable {
     var minecraftChatKey: String?
     var minecraftInterval: Double?
 
-    var input: String { value.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var input: String {
+        action == .link ? DeckLink.normalized(value) : value.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 }
 
 struct DeckButton: Codable, Identifiable {
@@ -86,7 +88,8 @@ struct DeckButton: Codable, Identifiable {
         "bolt.fill", "play.fill", "gamecontroller.fill", "person.2.fill", "terminal.fill",
         "app.fill", "link", "film.fill", "camera.fill", "music.note", "folder.fill",
         "headphones", "mic.fill", "timer", "sparkles", "house.fill", "globe", "square.stack.fill",
-        "clock", "cpu", "film", "record.circle"
+        "clock", "cpu", "film", "record.circle", "music.note.list", "memorychip",
+        "display", "thermometer.medium", "photo"
     ]
 
     var id = UUID()
@@ -108,10 +111,14 @@ struct DeckButton: Codable, Identifiable {
     var placeholder: String?
     var accent: String?
     var scriptWidget: DeckScriptDefinition?
+    var position: DeckPosition?
+    var decorative: Bool?
 
     var tileSize: DeckTileSize { size ?? .standard }
     var serverHost: String { host.trimmingCharacters(in: .whitespacesAndNewlines) }
-    var remoteAllowed: Bool { allowRemoteScripts || !steps.contains { $0.action.requiresRemoteApproval } }
+    var isArtworkOnly: Bool { decorative == true && widget == nil && !serverStatus }
+    var isSingleLink: Bool { widget == nil && !serverStatus && steps.count == 1 && steps.first?.action == .link }
+    var remoteAllowed: Bool { !isArtworkOnly && (allowRemoteScripts || !steps.contains { $0.action.requiresRemoteApproval }) }
     var valid: Bool {
         guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         if serverStatus {
@@ -121,6 +128,7 @@ struct DeckButton: Codable, Identifiable {
         }
         if widget == .script { return scriptWidget?.valid == true }
         if widget != nil { return true }
+        if isArtworkOnly { return mark == .image && artwork != nil && steps.isEmpty }
         return !steps.isEmpty && steps.allSatisfy { step in
             guard step.action.isValid(step.input) else { return false }
             if step.action == .minecraft {
@@ -148,6 +156,7 @@ struct DeckConfiguration: Codable {
     var tileDensity: DeckTileDensity?
     var theme: DeckTheme?
     var animateArtwork: Bool?
+    var themeOverrides: [String: DeckThemeOverrides]?
 }
 
 enum DeckTileSize: String, Codable, CaseIterable, Identifiable {
@@ -197,13 +206,18 @@ enum DeckTileDensity: String, Codable, CaseIterable, Identifiable {
 }
 
 enum DeckWidget: String, Codable, CaseIterable, Identifiable {
-    case clock, system, replay, recording, script
+    case clock, system, cpu, gpu, memory, temperature, music, replay, recording, script
     var id: Self { self }
 
     var title: String {
         switch self {
         case .clock: return "Uhr & Datum"
         case .system: return "CPU, RAM & Speicher"
+        case .cpu: return "CPU-Auslastung"
+        case .gpu: return "GPU-Auslastung"
+        case .memory: return "Arbeitsspeicher"
+        case .temperature: return "CPU-Temperatur"
+        case .music: return "Musik-Player"
         case .replay: return "Replay-Puffer"
         case .recording: return "Bildschirmaufnahme"
         case .script: return "JavaScript-Widget"
@@ -213,7 +227,11 @@ enum DeckWidget: String, Codable, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .clock: return "clock"
-        case .system: return "cpu"
+        case .system, .cpu: return "cpu"
+        case .gpu: return "display"
+        case .memory: return "memorychip"
+        case .temperature: return "thermometer.medium"
+        case .music: return "music.note.list"
         case .replay: return "film"
         case .recording: return "record.circle"
         case .script: return "terminal.fill"
@@ -221,26 +239,100 @@ enum DeckWidget: String, Codable, CaseIterable, Identifiable {
     }
 
     var hasAction: Bool { self == .replay || self == .script }
+
+    var usesSystemMonitor: Bool {
+        [.system, .cpu, .gpu, .memory, .temperature, .script].contains(self)
+    }
+
+    var defaultSize: DeckTileSize {
+        switch self {
+        case .system, .script: return .large
+        case .cpu, .gpu, .memory, .temperature: return .standard
+        default: return .wide
+        }
+    }
+}
+
+struct DeckPosition: Codable, Hashable {
+    var row: Int
+    var column: Int
 }
 
 enum DeckGridPlan {
-    static func rows(spans: [Int], columns: Int) -> [[Int]] {
-        guard columns > 0 else { return [] }
-        var rows: [[Int]] = []
-        var row: [Int] = []
-        var occupied = 0
-        for (index, requested) in spans.enumerated() {
-            let width = min(max(requested, 1), columns)
-            if occupied + width > columns {
-                rows.append(row)
-                row = []
-                occupied = 0
+    static func positions(for buttons: [DeckButton], columns: Int) -> [DeckPosition] {
+        let columns = max(1, columns)
+        var occupied: Set<DeckPosition> = []
+        var positions = [DeckPosition?](repeating: nil, count: buttons.count)
+        func span(_ index: Int) -> Int { min(columns, buttons[index].tileSize.columns) }
+        func fits(_ position: DeckPosition, _ width: Int) -> Bool {
+            (position.column..<(position.column + width)).allSatisfy {
+                !occupied.contains(DeckPosition(row: position.row, column: $0))
             }
-            row.append(index)
-            occupied += width
         }
-        if !row.isEmpty { rows.append(row) }
-        return rows
+        func place(_ index: Int, at position: DeckPosition) {
+            positions[index] = position
+            for column in position.column..<(position.column + span(index)) {
+                occupied.insert(DeckPosition(row: position.row, column: column))
+            }
+        }
+        for (index, button) in buttons.enumerated() {
+            guard let saved = button.position else { continue }
+            let position = DeckPosition(row: min(max(saved.row, 0), 192),
+                                        column: min(max(saved.column, 0), columns - span(index)))
+            if fits(position, span(index)) { place(index, at: position) }
+        }
+        var cursor = DeckPosition(row: 0, column: 0)
+        for index in buttons.indices where positions[index] == nil {
+            while cursor.column + span(index) > columns || !fits(cursor, span(index)) {
+                if cursor.column + span(index) >= columns {
+                    cursor = DeckPosition(row: cursor.row + 1, column: 0)
+                } else {
+                    cursor.column += 1
+                }
+            }
+            place(index, at: cursor)
+            cursor.column += span(index)
+        }
+        return positions.compactMap { $0 }
+    }
+
+    static func moving(_ buttons: [DeckButton], index: Int, to target: DeckPosition, columns: Int) -> [DeckButton] {
+        guard buttons.indices.contains(index), columns > 0 else { return buttons }
+        let current = positions(for: buttons, columns: columns)
+        let width = min(columns, buttons[index].tileSize.columns)
+        let destination = DeckPosition(row: min(max(target.row, 0), 192),
+                                       column: min(max(target.column, 0), columns - width))
+        guard current[index] != destination else { return buttons }
+        let destinationColumns = destination.column..<(destination.column + width)
+        let source = current[index]
+        var result = buttons
+        var usedSource = false
+        for i in result.indices where i != index {
+            let position = current[i]
+            let span = min(columns, result[i].tileSize.columns)
+            let overlaps = position.row == destination.row
+                && destinationColumns.overlaps(position.column..<(position.column + span))
+            if overlaps {
+                // Swap when the origin has room. Further displaced tiles fill available cells.
+                let origin = min(source.column, columns - span)
+                let originColumns = origin..<(origin + span)
+                let originBlocked = current.indices.contains { j in
+                    guard j != index, j != i, current[j].row == source.row else { return false }
+                    let start = current[j].column
+                    return originColumns.overlaps(start..<(start + min(columns, buttons[j].tileSize.columns)))
+                }
+                let canSwap = !usedSource && !originBlocked
+                    && (source.row != destination.row || !originColumns.overlaps(destinationColumns))
+                result[i].position = canSwap ? DeckPosition(row: source.row, column: origin) : nil
+                usedSource = usedSource || canSwap
+            } else {
+                result[i].position = position
+            }
+        }
+        result[index].position = destination
+        let settled = positions(for: result, columns: columns)
+        for i in result.indices { result[i].position = settled[i] }
+        return result
     }
 }
 

@@ -3,6 +3,22 @@ import CoreGraphics
 import Carbon.HIToolbox
 import IOKit.pwr_mgt
 
+enum MediaKey: Int32 {
+    case volumeUp = 0, volumeDown = 1, mute = 7
+    case playPause = 16, next = 17, previous = 18
+
+    func post() {
+        for down in [true, false] {
+            let flags = NSEvent.ModifierFlags(rawValue: down ? 0xa00 : 0xb00)
+            let data1 = (Int(rawValue) << 16) | ((down ? 0xa : 0xb) << 8)
+            let event = NSEvent.otherEvent(with: .systemDefined, location: .zero, modifierFlags: flags,
+                                           timestamp: 0, windowNumber: 0, context: nil,
+                                           subtype: 8, data1: data1, data2: -1)
+            event?.cgEvent?.post(tap: .cghidEventTap)
+        }
+    }
+}
+
 /// Turns remote touch/keyboard messages into real mouse and keyboard events (needs Accessibility).
 final class InputInjector {
     private let source = CGEventSource(stateID: .hidSystemState)
@@ -150,18 +166,6 @@ final class InputInjector {
             guard let event = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(code), keyDown: down) else { continue }
             event.flags = flags
             postKey(event, to: pid)
-        }
-    }
-
-    /// Media keys (play/pause, next, previous) are "system defined" events.
-    func mediaKey(_ key: Int32) {
-        for down in [true, false] {
-            let flags = NSEvent.ModifierFlags(rawValue: down ? 0xa00 : 0xb00)
-            let data1 = (Int(key) << 16) | ((down ? 0xa : 0xb) << 8)
-            let event = NSEvent.otherEvent(with: .systemDefined, location: .zero, modifierFlags: flags,
-                                           timestamp: 0, windowNumber: 0, context: nil,
-                                           subtype: 8, data1: data1, data2: -1)
-            event?.cgEvent?.post(tap: .cghidEventTap)
         }
     }
 

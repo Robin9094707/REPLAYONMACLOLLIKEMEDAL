@@ -69,8 +69,9 @@ final class DeckController: ObservableObject {
     }
 
     private func updateWidgetSampling() {
-        if localVisible && configuration.buttons.contains(where: { $0.widget == .system || $0.widget == .script }) {
-            SystemMonitor.shared.acquire("deck", perApp: false)
+        if localVisible && configuration.buttons.contains(where: { $0.widget?.usesSystemMonitor == true }) {
+            SystemMonitor.shared.acquire("deck", perApp: false,
+                                         gpu: configuration.buttons.contains { $0.widget == .gpu })
         } else {
             SystemMonitor.shared.release("deck")
         }
@@ -108,17 +109,27 @@ final class DeckController: ObservableObject {
     func move(_ id: UUID, by offset: Int) {
         guard let from = configuration.buttons.firstIndex(where: { $0.id == id }),
               configuration.buttons.indices.contains(from + offset) else { return }
-        configuration.buttons.swapAt(from, from + offset)
+        var buttons = configuration.buttons
+        let to = from + offset
+        let source = buttons[from].position
+        buttons[from].position = buttons[to].position
+        buttons[to].position = source
+        buttons.swapAt(from, to)
+        configuration.buttons = buttons
     }
 
-    func move(_ id: UUID, to target: UUID) -> Bool {
-        guard id != target, let source = configuration.buttons.firstIndex(where: { $0.id == id }),
-              let destination = configuration.buttons.firstIndex(where: { $0.id == target }) else { return false }
-        var buttons = configuration.buttons
-        let button = buttons.remove(at: source)
-        buttons.insert(button, at: destination)
-        configuration.buttons = buttons
-        return true
+    func place(_ id: UUID, at position: DeckPosition, columns: Int) {
+        guard let index = configuration.buttons.firstIndex(where: { $0.id == id }),
+              DeckGridPlan.positions(for: configuration.buttons, columns: columns)[index] != position else { return }
+        configuration.buttons = DeckGridPlan.moving(configuration.buttons, index: index, to: position, columns: columns)
+    }
+
+    func resetLayout() {
+        configuration.buttons = configuration.buttons.map { button in
+            var button = button
+            button.position = nil
+            return button
+        }
     }
 
     func activate(_ button: DeckButton) {
@@ -130,7 +141,11 @@ final class DeckController: ObservableObject {
             refresh(button, force: true)
             return
         }
-        guard runs[button.id]?.running != true else { return }
+        guard !button.isArtworkOnly, runs[button.id]?.running != true else { return }
+        if button.isSingleLink {
+            run(button, share: false)
+            return
+        }
         let connected = remoteConnected && remoteAllowed && !activePeers.isEmpty
         switch configuration.sharing {
         case .ask where connected: shareRequest = button
@@ -242,6 +257,7 @@ final class DeckController: ObservableObject {
                 else { return }
                 button = template
                 button.id = UUID()
+                button.position = nil
             default: return
             }
         }
@@ -346,6 +362,11 @@ final class DeckController: ObservableObject {
         switch widget {
         case .clock: return Date.now.formatted(.dateTime.hour().minute())
         case .system: return "CPU \(Int(system.cpuUsage * 100)) % · RAM \(Int(system.memoryFraction * 100)) %"
+        case .cpu: return "\(Int(system.cpuUsage * 100)) %"
+        case .gpu: return system.gpuUsage.map { "\(Int($0 * 100)) %" } ?? "Nicht verfügbar"
+        case .memory: return "\(Int(system.memoryFraction * 100)) %"
+        case .temperature: return system.temperatureText
+        case .music: return "Wiedergabe am Mac"
         case .replay: return app.isRecording ? "\(Int(app.bufferedSeconds)) s im Puffer" : "Replay-Puffer aus"
         case .recording: return ScreenRecorder.shared.isRecording ? "Aufnahme läuft" : "Keine Bildschirmaufnahme"
         case .script: return scriptResults[buttonID]?.1.value ?? scriptResults[buttonID]?.1.detail ?? "JavaScript-Widget"
@@ -353,7 +374,7 @@ final class DeckController: ObservableObject {
     }
 
     private func run(_ button: DeckButton, share: Bool) {
-        guard button.valid, runs[button.id]?.running != true else { return }
+        guard button.valid, !button.isArtworkOnly, runs[button.id]?.running != true else { return }
         let id = UUID()
         let total = button.steps.count
         runs[button.id] = Run(id: id, text: "Startet …", running: true)

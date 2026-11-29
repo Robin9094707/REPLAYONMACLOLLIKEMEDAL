@@ -59,11 +59,11 @@ enum RemoteActions {
         case "mute":
             appleScript("set volume output muted (not (output muted of (get volume settings)))")
         case "playPause":
-            injector.mediaKey(16)   // NX_KEYTYPE_PLAY
+            MediaKey.playPause.post()
         case "next":
-            injector.mediaKey(17)   // NX_KEYTYPE_NEXT
+            MediaKey.next.post()
         case "previous":
-            injector.mediaKey(18)   // NX_KEYTYPE_PREVIOUS
+            MediaKey.previous.post()
         case "missionControl":
             NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Mission Control.app"))
         case "launcher":

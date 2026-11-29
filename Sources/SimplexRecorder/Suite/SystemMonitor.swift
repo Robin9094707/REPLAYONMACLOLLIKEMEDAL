@@ -1,9 +1,11 @@
 import Foundation
 import AppKit
 import Darwin
+import IOKit
 
 struct SystemSnapshot: Equatable {
     var cpuUsage: Double = 0            // 0…1 across all cores
+    var gpuUsage: Double?
     var memoryUsed: UInt64 = 0
     var memoryTotal: UInt64 = ProcessInfo.processInfo.physicalMemory
     var swapUsed: UInt64 = 0
@@ -42,21 +44,40 @@ final class SystemMonitor: ObservableObject {
     @Published private(set) var apps: [ProcessUsage] = []
 
     private var timer: Timer?
-    private var users: [String: Bool] = [:]   // consumer id → needs per-app data
+    private struct Sampling: Equatable {
+        let perApp: Bool
+        let gpu: Bool
+    }
+
+    private var users: [String: Sampling] = [:]
     private let queue = DispatchQueue(label: "com.simplex.suite.monitor", qos: .utility)
     private let sampler = ProcessSampler()
     private var lastTicks: (busy: UInt64, total: UInt64)?
+    private var sampling = false
+    private var sampleAgain = false
 
     /// Start sampling for a consumer (e.g. "dashboard"). Call `release` when it disappears.
-    func acquire(_ id: String, perApp: Bool) {
-        users[id] = perApp
-        restartTimer()
+    func acquire(_ id: String, perApp: Bool, gpu: Bool = false) {
+        let request = Sampling(perApp: perApp, gpu: gpu)
+        guard users[id] != request else { return }
+        let oldInterval = interval
+        users[id] = request
+        if oldInterval != interval { restartTimer() }
         sample()
     }
 
     func release(_ id: String) {
-        users[id] = nil
-        restartTimer()
+        let oldInterval = interval
+        guard let released = users.removeValue(forKey: id) else { return }
+        if oldInterval != interval { restartTimer() }
+        if released.perApp && !users.values.contains(where: \.perApp) {
+            if !apps.isEmpty { apps = [] }
+            let sampler = self.sampler
+            queue.async { sampler.reset() }
+        }
+        if released.gpu && !users.values.contains(where: \.gpu), snapshot.gpuUsage != nil {
+            snapshot.gpuUsage = nil
+        }
     }
 
     private var interval: TimeInterval {
@@ -75,16 +96,20 @@ final class SystemMonitor: ObservableObject {
     }
 
     func sample() {
-        let wantsApps = users.values.contains(true)
-        let showBackground = SuiteSettings.shared.taskManagerShowBackground
+        guard !sampling else { sampleAgain = true; return }
+        sampling = true
+        let wantsApps = users.values.contains(where: \.perApp)
+        let wantsGPU = users.values.contains(where: \.gpu)
+        let showBackground = wantsApps && SuiteSettings.shared.taskManagerShowBackground
         let previous = lastTicks
         let sampler = self.sampler
         queue.async {
             var snap = SystemSnapshot()
             let ticks = Self.cpuTicks()
-            if let previous, let ticks, ticks.total > previous.total {
+            if let previous, let ticks, ticks.total > previous.total, ticks.busy >= previous.busy {
                 snap.cpuUsage = Double(ticks.busy - previous.busy) / Double(ticks.total - previous.total)
             }
+            if wantsGPU { snap.gpuUsage = Self.gpuUsage() }
             let mem = Self.memory()
             snap.memoryUsed = mem.used
             snap.swapUsed = mem.swap
@@ -95,24 +120,43 @@ final class SystemMonitor: ObservableObject {
                 snap.diskFree = values.volumeAvailableCapacityForImportantUsage ?? 0
             }
             let apps = wantsApps ? sampler.sample(includeBackground: showBackground) : nil
+            let result = snap
             Task { @MainActor in
                 if let ticks { self.lastTicks = ticks }
-                self.snapshot = snap
-                self.cpuHistory = Array((self.cpuHistory + [snap.cpuUsage]).suffix(60))
-                self.memoryHistory = Array((self.memoryHistory + [snap.memoryFraction]).suffix(60))
-                if let apps { self.apps = apps }
+                var current = result
+                if !self.users.values.contains(where: \.gpu) { current.gpuUsage = nil }
+                if self.snapshot != current { self.snapshot = current }
+                if !self.users.isEmpty {
+                    self.cpuHistory = self.history(self.cpuHistory, appending: current.cpuUsage)
+                    self.memoryHistory = self.history(self.memoryHistory, appending: current.memoryFraction)
+                }
+                if let apps, self.users.values.contains(where: \.perApp), self.apps != apps { self.apps = apps }
+                self.sampling = false
+                if self.sampleAgain {
+                    self.sampleAgain = false
+                    self.sample()
+                }
             }
         }
+    }
+
+    private func history(_ existing: [Double], appending value: Double) -> [Double] {
+        var values = existing
+        values.removeFirst()
+        values.append(value)
+        return values
     }
 
     // MARK: Mach helpers
 
     nonisolated private static func cpuTicks() -> (busy: UInt64, total: UInt64)? {
+        let host = mach_host_self()
+        defer { mach_port_deallocate(mach_task_self_, host) }
         var info = host_cpu_load_info()
         var count = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info_data_t>.size / MemoryLayout<integer_t>.size)
         let result = withUnsafeMutablePointer(to: &info) { pointer in
             pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-                host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, $0, &count)
+                host_statistics(host, HOST_CPU_LOAD_INFO, $0, &count)
             }
         }
         guard result == KERN_SUCCESS else { return nil }
@@ -125,11 +169,13 @@ final class SystemMonitor: ObservableObject {
     }
 
     nonisolated private static func memory() -> (used: UInt64, swap: UInt64) {
+        let host = mach_host_self()
+        defer { mach_port_deallocate(mach_task_self_, host) }
         var stats = vm_statistics64()
         var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.size / MemoryLayout<integer_t>.size)
         let result = withUnsafeMutablePointer(to: &stats) { pointer in
             pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-                host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count)
+                host_statistics64(host, HOST_VM_INFO64, $0, &count)
             }
         }
         var used: UInt64 = 0
@@ -143,6 +189,25 @@ final class SystemMonitor: ObservableObject {
         var size = MemoryLayout<xsw_usage>.size
         sysctlbyname("vm.swapusage", &swap, &size, nil, 0)
         return (used, swap.xsu_used)
+    }
+
+    nonisolated private static func gpuUsage() -> Double? {
+        var iterator: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOAccelerator"), &iterator) == KERN_SUCCESS else {
+            return nil
+        }
+        defer { IOObjectRelease(iterator) }
+        var peak: Double?
+        while case let service = IOIteratorNext(iterator), service != 0 {
+            defer { IOObjectRelease(service) }
+            guard let statistics = IORegistryEntryCreateCFProperty(service, "PerformanceStatistics" as CFString,
+                                                                    kCFAllocatorDefault, 0)?.takeRetainedValue() as? [String: Any],
+                  let value = statistics["Device Utilization %"] as? NSNumber,
+                  (0...100).contains(value.doubleValue) else { continue }
+            let fraction = value.doubleValue / 100
+            peak = max(peak ?? 0, fraction)
+        }
+        return peak
     }
 }
 
@@ -174,6 +239,12 @@ final class ProcessSampler {
         mach_timebase_info(&info)
         return (UInt64(info.numer), UInt64(max(info.denom, 1)))
     }()
+
+    func reset() {
+        lastCPU.removeAll()
+        pathCache.removeAll()
+        lastTime = 0
+    }
 
     func sample(includeBackground: Bool) -> [ProcessUsage] {
         let now = DispatchTime.now().uptimeNanoseconds

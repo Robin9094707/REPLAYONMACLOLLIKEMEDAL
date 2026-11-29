@@ -23,9 +23,16 @@ enum DeckArtworkStore {
     private static let maxBytes = 10 * 1_024 * 1_024
     private static let cache: NSCache<NSUUID, NSData> = {
         let cache = NSCache<NSUUID, NSData>()
-        cache.totalCostLimit = 32 * 1_024 * 1_024
+        cache.totalCostLimit = 12 * 1_024 * 1_024
         return cache
     }()
+    private static let stillCache: NSCache<NSString, CGImage> = {
+        let cache = NSCache<NSString, CGImage>()
+        cache.totalCostLimit = 14 * 1_024 * 1_024
+        cache.countLimit = 48
+        return cache
+    }()
+    private static let previewSizes = [96, 192, 320, 512, 768, 1_024]
 
     private static var folder: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -90,16 +97,42 @@ enum DeckArtworkStore {
         cache.setObject(artwork.data as NSData, forKey: artwork.artwork.id as NSUUID, cost: artwork.data.count)
     }
 
-    static func data(for artwork: DeckArtwork) -> Data? {
+    static func data(for artwork: DeckArtwork, cacheData: Bool = true) -> Data? {
         if let data = cache.object(forKey: artwork.id as NSUUID) { return data as Data }
-        guard let data = try? Data(contentsOf: folder.appendingPathComponent(artwork.fileName)),
+        guard let data = try? Data(contentsOf: folder.appendingPathComponent(artwork.fileName), options: .mappedIfSafe),
               data.count <= maxBytes else { return nil }
-        cache.setObject(data as NSData, forKey: artwork.id as NSUUID, cost: data.count)
+        if cacheData {
+            cache.setObject(data as NSData, forKey: artwork.id as NSUUID, cost: data.count)
+        }
         return data
+    }
+
+    static func previewSize(_ pixels: Double) -> Int { previewSizes.first { Double($0) >= pixels } ?? 1_024 }
+
+    static func still(for artwork: DeckArtwork, draft: Data?, pixels: Int) -> CGImage? {
+        let key = previewKey(artwork, pixels: pixels)
+        if draft == nil, let image = stillCache.object(forKey: key) { return image }
+        guard let data = draft ?? data(for: artwork, cacheData: false),
+              let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
+        else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: pixels
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        if draft == nil { stillCache.setObject(image, forKey: key, cost: image.bytesPerRow * image.height) }
+        return image
+    }
+
+    private static func previewKey(_ artwork: DeckArtwork, pixels: Int) -> NSString {
+        "\(artwork.id.uuidString)/\(pixels)" as NSString
     }
 
     static func remove(_ artwork: DeckArtwork) {
         cache.removeObject(forKey: artwork.id as NSUUID)
+        for pixels in previewSizes { stillCache.removeObject(forKey: previewKey(artwork, pixels: pixels)) }
         try? FileManager.default.removeItem(at: folder.appendingPathComponent(artwork.fileName))
     }
 }

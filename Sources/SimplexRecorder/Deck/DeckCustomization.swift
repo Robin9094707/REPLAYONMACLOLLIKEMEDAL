@@ -14,6 +14,15 @@ enum DeckTheme: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+struct DeckThemeOverrides: Codable, Equatable {
+    var background: String?
+    var surface: String?
+    var ink: String?
+    var accent: String?
+    var cornerRadius: Double?
+    var landscape: Bool?
+}
+
 enum DeckMark: String, Codable, CaseIterable, Identifiable {
     case symbol, image, placeholder, none
     var id: Self { self }
@@ -86,5 +95,13 @@ enum DeckHexColor {
             (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0)
         }) else { return nil }
         return UInt32(digits, radix: 16)
+    }
+}
+
+enum DeckLink {
+    static func normalized(_ input: String) -> String {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !text.contains("://"), !text.hasPrefix("/") else { return text }
+        return "https://" + text
     }
 }

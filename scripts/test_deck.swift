@@ -23,8 +23,28 @@ enum DeckSmokeTest {
         let migrated = try JSONDecoder().decode(DeckConfiguration.self, from: Data(legacy.utf8))
         precondition(migrated.buttons.first?.tileSize == .standard && migrated.buttons.first?.valid == true)
         precondition(migrated.ipadEnabled && migrated.tileDensity == nil)
-        precondition(DeckGridPlan.rows(spans: [2, 1, 2, 1, 1], columns: 3) == [[0, 1], [2, 3], [4]])
-        precondition(DeckGridPlan.rows(spans: [2, 1], columns: 1) == [[0], [1]])
+        let tiles = [DeckTileSize.wide, .standard, .wide, .standard, .standard].map {
+            DeckButton(title: "Kachel", size: $0)
+        }
+        let initial = DeckGridPlan.positions(for: tiles, columns: 3)
+        precondition(initial == [DeckPosition(row: 0, column: 0), DeckPosition(row: 0, column: 2),
+                                 DeckPosition(row: 1, column: 0), DeckPosition(row: 1, column: 2),
+                                 DeckPosition(row: 2, column: 0)])
+        let isolated = DeckPosition(row: 3, column: 1)
+        let placed = DeckGridPlan.moving(tiles, index: 0, to: isolated, columns: 3)
+        precondition(DeckGridPlan.positions(for: placed, columns: 3) == [isolated] + Array(initial.dropFirst()))
+        let singleColumn = DeckGridPlan.positions(for: placed, columns: 1)
+        precondition(Set(singleColumn).count == tiles.count && singleColumn.allSatisfy { $0.column == 0 })
+        let swapped = DeckGridPlan.moving(tiles, index: 0, to: initial[2], columns: 3)
+        precondition(swapped[2].position == initial[0] && swapped[0].position == initial[2])
+        let overlapping = DeckGridPlan.moving(tiles, index: 0, to: DeckPosition(row: 1, column: 1), columns: 3)
+        let overlapPositions = DeckGridPlan.positions(for: overlapping, columns: 3)
+        let occupied = overlapping.indices.flatMap { index in
+            (0..<overlapping[index].tileSize.columns).map {
+                DeckPosition(row: overlapPositions[index].row, column: overlapPositions[index].column + $0)
+            }
+        }
+        precondition(Set(occupied).count == occupied.count)
         precondition(MinecraftCommandBatch.commands(" list\r\n\n /say Hallo\n//set stone ") == ["/list", "/say Hallo", "//set stone"])
         precondition(MinecraftCommandBatch.commands("/\n") == nil)
         precondition(MinecraftCommandBatch.commands(String(repeating: "a", count: 256)) == nil)
@@ -37,15 +57,23 @@ enum DeckSmokeTest {
 
         var customized = migrated
         customized.theme = .blocks
+        customized.themeOverrides = ["blocks": DeckThemeOverrides(cornerRadius: 1, landscape: false)]
         customized.animateArtwork = false
         customized.buttons[0].mark = .placeholder
         customized.buttons[0].placeholder = "SMP"
         customized.buttons[0].accent = "#6E975C"
         customized.buttons[0].artwork = DeckArtwork(id: UUID(), format: .gif, aspect: 1.5)
+        customized.buttons[0].position = isolated
         let roundtrip = try JSONDecoder().decode(DeckConfiguration.self, from: JSONEncoder().encode(customized))
         precondition(roundtrip.theme == .blocks && roundtrip.animateArtwork == false)
         precondition(roundtrip.buttons[0].id == migrated.buttons[0].id)
         precondition(roundtrip.buttons[0].placeholder == "SMP" && roundtrip.buttons[0].artwork == customized.buttons[0].artwork)
+        precondition(roundtrip.buttons[0].position == isolated && roundtrip.themeOverrides?["blocks"]?.landscape == false)
+        let art = DeckButton(title: "GIF", steps: [], artwork: customized.buttons[0].artwork, mark: .image, decorative: true)
+        precondition(art.valid && art.isArtworkOnly && !art.remoteAllowed)
+        let link = DeckButton(title: "SMP", steps: [DeckStep(action: .link, value: "simplexsmp.eu")])
+        precondition(link.valid && link.isSingleLink && link.steps[0].input == "https://simplexsmp.eu")
+        precondition(!DeckAction.link.isValid(DeckLink.normalized("file:///tmp/test.sh")))
         precondition(DeckHexColor.packedRGB("#6e975C") == 0x6e975c)
         precondition(DeckHexColor.packedRGB("-00001") == nil && DeckHexColor.packedRGB("##FFFFF") == nil)
         var widget = DeckButton(title: "Auslastung", steps: [], widget: .script, scriptWidget: DeckScriptDefinition())

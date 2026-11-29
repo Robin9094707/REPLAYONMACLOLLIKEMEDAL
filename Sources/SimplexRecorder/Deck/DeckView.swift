@@ -9,11 +9,11 @@ struct DeckView: View {
     @State private var editing: DeckButton?
     @State private var editMode = false
     @State private var showSettings = false
-    @State private var dropTarget: UUID?
+    @State private var drag: TileDrag?
     private let gridPadding: CGFloat = 24
     private let spacing: CGFloat = 12
     private var density: DeckTileDensity { deck.configuration.tileDensity ?? .comfortable }
-    private var palette: DeckPalette { DeckPalette(theme: deck.configuration.theme ?? .studio) }
+    private var palette: DeckPalette { deck.configuration.palette }
     private var animateArtwork: Bool { deck.configuration.animateArtwork ?? true }
 
     private var densityBinding: Binding<DeckTileDensity> {
@@ -25,10 +25,15 @@ struct DeckView: View {
             header
             Rectangle().fill(palette.line).frame(height: 1)
             if editMode {
-                Label("Tasten antippen zum Bearbeiten oder ziehen, um sie neu anzuordnen.", systemImage: "hand.draw")
-                    .font(.callout).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, gridPadding).padding(.top, 12)
+                HStack {
+                    Label("Kachel anklicken zum Bearbeiten. Am Griff auf ein freies Feld oder eine andere Kachel ziehen.",
+                          systemImage: "hand.draw")
+                        .font(.callout).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Raster aufräumen", systemImage: "square.grid.3x3") { deck.resetLayout() }
+                        .disabled(!deck.configuration.buttons.contains { $0.position != nil })
+                }
+                .padding(.horizontal, gridPadding).padding(.top, 12)
             }
             grid
         }
@@ -38,11 +43,12 @@ struct DeckView: View {
         .preferredColorScheme(palette.isLight ? .light : .dark)
         .frame(minWidth: 430, minHeight: 280)
         .onAppear { deck.setVisible(true) }
-        .onDisappear { deck.setVisible(false) }
+        .onDisappear { drag = nil; deck.setVisible(false) }
+        .onChange(of: editMode) { _, _ in drag = nil }
         .sheet(item: $editing) { button in DeckButtonEditor(button: button) }
         .sheet(isPresented: $showSettings) {
             VStack(alignment: .trailing) {
-                DeckSettingsView().frame(width: 530, height: 470)
+                DeckSettingsView().frame(width: 560, height: 590)
                 Button("Fertig") { showSettings = false }.keyboardShortcut(.defaultAction)
             }.padding(20)
         }
@@ -70,23 +76,112 @@ struct DeckView: View {
                     let width = max(geometry.size.width - gridPadding * 2, 1)
                     let columns = max(1, Int((width + spacing) / (CGFloat(density.columnWidth) + spacing)))
                     let cellWidth = (width - CGFloat(columns - 1) * spacing) / CGFloat(columns)
-                    let rows = DeckGridPlan.rows(spans: buttons.map { $0.tileSize.columns }, columns: columns)
-                    LazyVStack(alignment: .leading, spacing: spacing) {
-                        ForEach(rows, id: \.self) { row in
-                            HStack(alignment: .top, spacing: spacing) {
-                                ForEach(row.map { buttons[$0] }) { button in
-                                    let span = min(columns, button.tileSize.columns)
-                                    tile(button)
-                                        .frame(width: cellWidth * CGFloat(span) + CGFloat(span - 1) * spacing)
-                                }
-                                Spacer(minLength: 0)
-                            }
-                        }
-                    }
+                    positionedTiles(buttons, columns: columns, cellWidth: cellWidth, width: width)
                     .padding(gridPadding)
                 }
             }
         }
+    }
+
+    private struct TileDrag: Equatable {
+        let id: UUID
+        let destination: DeckPosition
+    }
+
+    @ViewBuilder
+    private func positionedTiles(_ buttons: [DeckButton], columns: Int, cellWidth: CGFloat, width: CGFloat) -> some View {
+        let positions = DeckGridPlan.positions(for: buttons, columns: columns)
+        let lastRow = positions.map(\.row).max() ?? 0
+        let rowCount = lastRow + (editMode ? 3 : 1)
+        let rows = Dictionary(grouping: buttons.indices, by: { positions[$0].row })
+        let heights = (0..<rowCount).map { row in
+            rows[row]?.map { tileHeight(buttons[$0]) }.max() ?? CGFloat(DeckTileSize.standard.height * density.scale)
+        }
+        let offsets = heights.reduce(into: [CGFloat(0)]) { values, height in
+            values.append((values.last ?? 0) + height + spacing)
+        }
+        let stride = cellWidth + spacing
+        LazyVStack(alignment: .leading, spacing: spacing) {
+            ForEach(0..<rowCount, id: \.self) { row in
+                let rowButtons = (rows[row] ?? []).map { buttons[$0] }
+                let columnsByID = Dictionary(uniqueKeysWithValues: (rows[row] ?? []).map {
+                    (buttons[$0].id, positions[$0].column)
+                })
+                ZStack(alignment: .topLeading) {
+                    if editMode {
+                        emptySlots(columns: columns, cellWidth: cellWidth, stride: stride,
+                                   height: min(heights[row], CGFloat(DeckTileSize.standard.height * density.scale)))
+                    }
+                    ForEach(rowButtons) { button in
+                        let column = columnsByID[button.id] ?? 0
+                        let span = min(columns, button.tileSize.columns)
+                        tileControl(button)
+                            .overlay(alignment: .topTrailing) {
+                                if editMode {
+                                    dragHandle(button, column: column, row: row, columns: columns,
+                                               stride: stride, offsets: offsets, rowCount: rowCount)
+                                }
+                            }
+                            .frame(width: stride * CGFloat(span) - spacing)
+                            .opacity(drag?.id == button.id ? 0.45 : 1)
+                            .offset(x: CGFloat(column) * stride)
+                    }
+                    if let drag, drag.destination.row == row, let button = buttons.first(where: { $0.id == drag.id }) {
+                        let span = min(columns, button.tileSize.columns)
+                        RoundedRectangle(cornerRadius: palette.radius)
+                            .fill(palette.accent.opacity(0.17))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: palette.radius).strokeBorder(palette.accent, lineWidth: 2)
+                            }
+                            .frame(width: stride * CGFloat(span) - spacing, height: min(tileHeight(button), heights[row]))
+                            .offset(x: CGFloat(drag.destination.column) * stride)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .frame(width: width, height: heights[row], alignment: .topLeading)
+            }
+        }
+        .coordinateSpace(name: "DeckRaster")
+    }
+
+    private func emptySlots(columns: Int, cellWidth: CGFloat, stride: CGFloat, height: CGFloat) -> some View {
+        Canvas { context, _ in
+            for column in 0..<columns {
+                let rect = CGRect(x: CGFloat(column) * stride + 0.5, y: 0.5, width: cellWidth - 1, height: height - 1)
+                context.stroke(Path(roundedRect: rect, cornerRadius: palette.radius), with: .color(palette.ink.opacity(0.24)),
+                               style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func dragHandle(_ button: DeckButton, column: Int, row: Int, columns: Int, stride: CGFloat,
+                            offsets: [CGFloat], rowCount: Int) -> some View {
+        func destination(_ value: DragGesture.Value) -> DeckPosition {
+            let x = CGFloat(column) + value.translation.width / stride
+            let y = offsets[row] + value.translation.height
+            let closest = (0..<rowCount).min { abs(offsets[$0] - y) < abs(offsets[$1] - y) } ?? row
+            return DeckPosition(row: closest, column: min(max(Int(x.rounded()), 0), max(0, columns - button.tileSize.columns)))
+        }
+        return Image(systemName: "line.3.horizontal")
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(palette.ink)
+            .frame(width: 42, height: 38)
+            .background(palette.background, in: RoundedRectangle(cornerRadius: min(palette.radius, 7)))
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 4, coordinateSpace: .named("DeckRaster"))
+                .onChanged { value in
+                    let next = TileDrag(id: button.id, destination: destination(value))
+                    if drag != next { drag = next }
+                }
+                .onEnded { value in
+                    deck.place(button.id, at: destination(value), columns: columns)
+                    drag = nil
+                })
+            .padding(6)
+            .help("Kachel verschieben")
+            .accessibilityHidden(true)
     }
 
     private var header: some View {
@@ -132,13 +227,26 @@ struct DeckView: View {
             .help("Deck-Einstellungen")
             Toggle("Bearbeiten", isOn: $editMode).toggleStyle(.button)
             Menu {
+                Button("Bild / GIF", systemImage: "photo") {
+                    editing = DeckButton(title: "Bild", symbol: "photo", steps: [], artworkPlacement: .cover, mark: .image,
+                                         showTitle: false, decorative: true)
+                }
+                Button("Weblink", systemImage: "link") {
+                    editing = DeckButton(symbol: "link", steps: [DeckStep(action: .link)])
+                }
                 Button("Taste / Makro", systemImage: "bolt.fill") { editing = DeckButton() }
                 Button("Minecraft-Spielerstatus", systemImage: "person.2.fill") {
                     editing = DeckButton(title: "Simplex SMP", symbol: "person.2.fill", color: .green,
                                          serverStatus: true, steps: [], size: .wide)
                 }
                 Divider()
-                ForEach(DeckWidget.allCases) { widget in
+                Button(DeckWidget.music.title, systemImage: DeckWidget.music.symbol) { addWidget(.music) }
+                Menu("System-Widgets", systemImage: "gauge.with.dots.needle.50percent") {
+                    ForEach([DeckWidget.cpu, .gpu, .memory, .temperature, .system]) { widget in
+                        Button(widget.title, systemImage: widget.symbol) { addWidget(widget) }
+                    }
+                }
+                ForEach([DeckWidget.clock, .replay, .recording, .script]) { widget in
                     Button(widget.title, systemImage: widget.symbol) { addWidget(widget) }
                 }
             } label: {
@@ -153,31 +261,14 @@ struct DeckView: View {
 
     private func addWidget(_ widget: DeckWidget) {
         var button = DeckButton(title: widget.title, symbol: widget.symbol, color: widget == .recording ? .pink : .blue,
-                                steps: [], size: widget == .system || widget == .script ? .large : .wide, widget: widget)
+                                steps: [], size: widget.defaultSize, widget: widget)
         if widget == .script { button.scriptWidget = DeckScriptDefinition() }
         editing = button
     }
 
-    @ViewBuilder
-    private func tile(_ button: DeckButton) -> some View {
-        if editMode {
-            tileControl(button)
-                .draggable(button.id.uuidString)
-                .dropDestination(for: String.self) { items, _ in
-                    guard let id = items.first.flatMap(UUID.init(uuidString:)) else { return false }
-                    return deck.move(id, to: button.id)
-                } isTargeted: { targeted in
-                    if targeted { dropTarget = button.id }
-                    else if dropTarget == button.id { dropTarget = nil }
-                }
-        } else {
-            tileControl(button)
-        }
-    }
-
     private func tileControl(_ button: DeckButton) -> some View {
         let run = deck.runs[button.id]
-        let editable = editMode || button.widget?.hasAction != false
+        let editable = editMode || (!button.isArtworkOnly && button.widget?.hasAction != false)
         return Group {
             if editable {
                 Button {
@@ -208,6 +299,7 @@ struct DeckView: View {
             Button("Duplizieren", systemImage: "plus.square.on.square") {
                 var copy = button
                 copy.id = UUID()
+                copy.position = nil
                 editing = copy
             }.disabled(deck.configuration.buttons.count >= DeckController.buttonLimit)
         }
@@ -217,8 +309,7 @@ struct DeckView: View {
         let cover = (button.mark ?? .symbol) == .image && button.artworkPlacement == .cover ? button.artwork : nil
         let tint = button.accent.flatMap(DeckHexColor.packedRGB).map(Color.init(rgb:)) ?? palette.tint(button.color)
         let roomy = button.tileSize == .large || (button.tileSize == .wide && density != .compact)
-        let scaledHeight = button.tileSize.height * density.scale
-        let height = button.widget != nil ? max(scaledHeight, 125) : max(scaledHeight, 86)
+        let height = tileHeight(button)
         let corners = RoundedRectangle(cornerRadius: palette.radius)
         let showsTitle = button.showTitle ?? true
         let hasDetails = button.widget != nil || button.serverStatus || run != nil
@@ -239,32 +330,39 @@ struct DeckView: View {
         .foregroundStyle(cover == nil ? palette.ink : .white)
         .background {
             ZStack {
-                palette.surface
+                DeckTileSurface(palette: palette, tint: tint)
                 if let cover {
                     DeckArtworkView(artwork: cover, fill: true, animate: animateArtwork)
                     if showsTitle || hasDetails {
                         LinearGradient(colors: [.black.opacity(0.14), .black.opacity(0.82)],
                                        startPoint: .top, endPoint: .bottom)
                     }
-                } else if palette.theme == .blocks {
-                    VStack(spacing: 0) {
-                        Rectangle().fill(tint.opacity(0.38)).frame(height: 4)
-                        Spacer()
-                        Rectangle().fill(.black.opacity(0.25)).frame(height: 4)
-                    }
                 }
             }
         }
         .clipShape(corners)
-        .overlay { corners.strokeBorder(dropTarget == button.id ? tint : palette.line) }
+        .overlay { corners.strokeBorder(palette.line).allowsHitTesting(false) }
         .contentShape(corners)
         .environment(\.colorScheme, cover != nil || !palette.isLight ? .dark : .light)
+    }
+
+    private func tileHeight(_ button: DeckButton) -> CGFloat {
+        let base = button.tileSize.height
+        let minimum: Double
+        switch button.widget {
+        case .music: minimum = button.tileSize == .large ? 157 : 95
+        case .cpu, .gpu, .memory, .temperature: minimum = 84
+        case nil: minimum = 76
+        default: minimum = 121
+        }
+        return CGFloat(max(base * density.scale, minimum))
     }
 
     @ViewBuilder
     private func tileTop(_ button: DeckButton, run: DeckController.Run?, tint: Color, covered: Bool) -> some View {
         let showsMark = (button.mark ?? .symbol) != .none && !covered
-        let showsStatus = editMode || run?.running == true || button.serverStatus
+            && !(button.tileSize == .small && button.widget != nil)
+        let showsStatus = run?.running == true || button.serverStatus
         if showsMark || showsStatus {
             HStack {
                 if showsMark {
@@ -273,10 +371,7 @@ struct DeckView: View {
                     DeckTileMark(button: button, tint: tint, edge: edge, animate: animateArtwork)
                 }
                 Spacer()
-                if editMode {
-                    Image(systemName: dropTarget == button.id ? "arrow.down.to.line" : "line.3.horizontal")
-                        .foregroundStyle(dropTarget == button.id ? tint : .secondary)
-                } else if run?.running == true {
+                if run?.running == true {
                     ProgressView().controlSize(.small)
                 } else if button.serverStatus {
                     let online = deck.reading(for: button)?.players != nil
@@ -293,7 +388,8 @@ struct DeckView: View {
             DeckScriptWidgetView(id: button.id, definition: definition, request: deck.widgetRequests[button.id] ?? 0,
                                  tint: tint, roomy: roomy)
         } else if let widget = button.widget {
-            DeckWidgetView(kind: widget, roomy: roomy, tint: tint)
+            DeckWidgetView(kind: widget, size: button.tileSize, roomy: roomy, tint: tint, palette: palette,
+                           controlsEnabled: !editMode)
         } else if button.serverStatus {
             let reading = deck.reading(for: button)
             if let count = reading?.players {
@@ -323,6 +419,7 @@ private struct DeckTilePressStyle: ButtonStyle {
 struct DeckSettingsView: View {
     @ObservedObject private var deck = DeckController.shared
     @ObservedObject private var sidecar = DeckSidecar.shared
+    @State private var showThemeEditor = false
 
     var body: some View {
         Form {
@@ -330,7 +427,10 @@ struct DeckSettingsView: View {
                 DeckThemePicker(selection: Binding(
                     get: { deck.configuration.theme ?? .studio },
                     set: { deck.configuration.theme = $0 }
-                ))
+                ), overrides: deck.configuration.themeOverrides)
+                DisclosureGroup("Theme bearbeiten", isExpanded: $showThemeEditor) {
+                    themeEditor
+                }
                 Toggle("GIFs abspielen", isOn: Binding(
                     get: { deck.configuration.animateArtwork ?? true },
                     set: { deck.configuration.animateArtwork = $0 }
@@ -390,6 +490,57 @@ struct DeckSettingsView: View {
         .formStyle(.grouped)
         .onAppear { sidecar.refreshDevices() }
     }
+
+    private var themeEditor: some View {
+        let palette = deck.configuration.palette
+        return VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 18) {
+                themeColor("Hintergrund", key: \.background, color: palette.background)
+                themeColor("Kacheln", key: \.surface, color: palette.surface)
+            }
+            HStack(spacing: 18) {
+                themeColor("Text", key: \.ink, color: palette.ink)
+                themeColor("Bedienelemente", key: \.accent, color: palette.accent)
+            }
+            Slider(value: Binding(
+                get: { Double(deck.configuration.palette.radius) },
+                set: { updateTheme(\.cornerRadius, to: $0) }
+            ), in: 0...24, step: 1) {
+                Text("Ecken")
+            }
+            if palette.theme == .blocks {
+                Toggle("Pixel-Landschaft anzeigen", isOn: Binding(
+                    get: { deck.configuration.palette.showsLandscape },
+                    set: { updateTheme(\.landscape, to: $0) }
+                ))
+            }
+            Button("\(palette.theme.title) zurücksetzen", systemImage: "arrow.counterclockwise") {
+                deck.configuration.themeOverrides?[palette.theme.rawValue] = nil
+            }
+            .disabled(palette.overrides == nil)
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func themeColor(_ title: String, key: WritableKeyPath<DeckThemeOverrides, String?>, color: Color) -> some View {
+        ColorPicker(title, selection: Binding(
+            get: {
+                let saved = deck.configuration.palette.overrides?[keyPath: key]
+                return saved.flatMap(DeckHexColor.packedRGB).map(Color.init(rgb:)) ?? color
+            },
+            set: { updateTheme(key, to: $0.deckHex) }
+        ), supportsOpacity: false)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func updateTheme<Value>(_ key: WritableKeyPath<DeckThemeOverrides, Value?>, to value: Value?) {
+        let palette = deck.configuration.palette
+        var overrides = palette.overrides ?? DeckThemeOverrides()
+        overrides[keyPath: key] = value
+        var all = deck.configuration.themeOverrides ?? [:]
+        all[palette.theme.rawValue] = overrides
+        deck.configuration.themeOverrides = all
+    }
 }
 
 @MainActor
@@ -400,6 +551,7 @@ private struct DeckButtonEditor: View {
     @State private var imported: DeckArtworkStore.Import?
     @State private var artworkError: String?
     @State private var importing = false
+    @State private var showMacroSteps = false
     private let deck = DeckController.shared
 
     init(button: DeckButton) { _button = State(initialValue: button) }
@@ -407,8 +559,11 @@ private struct DeckButtonEditor: View {
     var body: some View {
         VStack(spacing: 0) {
             Form {
+                Section("Vorschau") { preview }
+                if button.isArtworkOnly { artworkSettings }
+                if button.isSingleLink && !showMacroSteps { directLink }
                 appearance
-                artworkSettings
+                if !button.isArtworkOnly { artworkSettings }
                 if let widget = button.widget {
                     Section(widget.title) {
                         if widget == .script {
@@ -421,19 +576,14 @@ private struct DeckButtonEditor: View {
                         }
                     }
                 } else {
-                    Section("Funktion") {
-                        Picker("Typ", selection: $button.serverStatus) {
-                            Text("Aktion / Makro").tag(false)
-                            Text("Minecraft-Spielerstatus").tag(true)
-                        }
-                    }
+                    functionPicker
                 }
                 if button.serverStatus {
                     Section("Minecraft Java") {
                         TextField("Serveradresse", text: $button.host, prompt: Text("simplexsmp.eu"))
                         TextField("Port", value: $button.port, format: .number.grouping(.never))
                     }
-                } else if button.widget == nil {
+                } else if button.widget == nil && !button.isArtworkOnly && (!button.isSingleLink || showMacroSteps) {
                     Section("Makro-Schritte") {
                         ForEach($button.steps) { $step in
                             VStack(alignment: .leading, spacing: 8) {
@@ -493,6 +643,50 @@ private struct DeckButtonEditor: View {
         }
     }
 
+    private enum TileFunction: String, CaseIterable {
+        case action = "Aktion / Makro"
+        case artwork = "Bild ohne Aktion"
+        case server = "Minecraft-Spielerstatus"
+    }
+
+    private var functionPicker: some View {
+        Section("Funktion") {
+            Picker("Typ", selection: Binding(
+                get: { button.serverStatus ? TileFunction.server : button.isArtworkOnly ? .artwork : .action },
+                set: { mode in
+                    button.serverStatus = mode == .server
+                    button.decorative = mode == .artwork
+                    if mode == .artwork {
+                        button.steps = []
+                        button.mark = .image
+                        button.artworkPlacement = .cover
+                    } else if mode == .action && button.steps.isEmpty {
+                        button.steps = [DeckStep()]
+                    }
+                }
+            )) {
+                ForEach(TileFunction.allCases, id: \.self) { mode in Text(mode.rawValue).tag(mode) }
+            }
+        }
+    }
+
+    private var directLink: some View {
+        Section("Weblink") {
+            TextField("Webadresse", text: Binding(
+                get: { button.steps.first?.value ?? "" },
+                set: { value in
+                    guard !button.steps.isEmpty else { return }
+                    let oldHost = URL(string: button.steps[0].input)?.host
+                    button.steps[0].value = value
+                    if button.title.isEmpty || button.title == oldHost {
+                        button.title = URL(string: button.steps[0].input)?.host ?? ""
+                    }
+                }
+            ), prompt: Text("simplexsmp.eu"))
+            Button("Weitere Makro-Schritte bearbeiten") { showMacroSteps = true }
+        }
+    }
+
     private var appearance: some View {
         Section("Aussehen") {
             TextField("Name", text: $button.title)
@@ -517,14 +711,16 @@ private struct DeckButtonEditor: View {
         }
     }
 
-    private var palette: DeckPalette { DeckPalette(theme: deck.configuration.theme ?? .studio) }
+    private var palette: DeckPalette { deck.configuration.palette }
 
     private var artworkSettings: some View {
         Section("Icon und Bild") {
-            Picker("Darstellung", selection: Binding(
-                get: { button.mark ?? .symbol }, set: { button.mark = $0 }
-            )) {
-                ForEach(DeckMark.allCases) { mark in Text(mark.title).tag(mark) }
+            if !button.isArtworkOnly {
+                Picker("Darstellung", selection: Binding(
+                    get: { button.mark ?? .symbol }, set: { button.mark = $0 }
+                )) {
+                    ForEach(DeckMark.allCases) { mark in Text(mark.title).tag(mark) }
+                }
             }
             switch button.mark ?? .symbol {
             case .symbol:
@@ -557,7 +753,6 @@ private struct DeckButtonEditor: View {
                         get: { button.largeIcon ?? false }, set: { button.largeIcon = $0 }
                     ))
                 }
-                preview
             }
             if let artworkError { Text(artworkError).foregroundStyle(.orange).textSelection(.enabled) }
         }
@@ -593,7 +788,10 @@ private struct DeckButtonEditor: View {
                 Spacer()
             }
             .padding(8)
-            .background(palette.surface, in: RoundedRectangle(cornerRadius: palette.radius))
+            .background {
+                DeckTileSurface(palette: palette, tint: tint)
+                    .clipShape(RoundedRectangle(cornerRadius: palette.radius))
+            }
         }
     }
 
@@ -606,7 +804,7 @@ private struct DeckButtonEditor: View {
                 Button("Bild entfernen", systemImage: "xmark") {
                     imported = nil
                     button.artwork = nil
-                    button.mark = .symbol
+                    if !button.isArtworkOnly { button.mark = .symbol }
                 }
                 .labelStyle(.iconOnly).help("Bild entfernen")
             }
@@ -644,6 +842,9 @@ private struct DeckButtonEditor: View {
                 imported = artwork
                 button.artwork = artwork.artwork
                 button.mark = .image
+                if button.isArtworkOnly && button.title == "Bild" {
+                    button.title = url.deletingPathExtension().lastPathComponent
+                }
             } catch {
                 artworkError = error.localizedDescription
             }

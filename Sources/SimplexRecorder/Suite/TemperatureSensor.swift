@@ -36,15 +36,18 @@ final class TemperatureSensor {
             return nil
         }
         guard let copyEvent, let getFloat else { return nil }
-        var values: [Double] = []
+        var total = 0.0
+        var count = 0
         for service in cpuServices {
             guard let event = copyEvent(service, Self.temperatureType, 0, 0) else { continue }
             let value = getFloat(event, Self.temperatureField)
             Unmanaged<AnyObject>.fromOpaque(UnsafeRawPointer(event)).release()
-            if value > 5 && value < 130 { values.append(value) }
+            if value > 5 && value < 130 {
+                total += value
+                count += 1
+            }
         }
-        guard !values.isEmpty else { return nil }
-        return values.reduce(0, +) / Double(values.count)
+        return count > 0 ? total / Double(count) : nil
     }
 
     private func setUp() -> Bool {
