@@ -5,6 +5,8 @@
 (Früher „Simplex Recorder“. Einstellungen werden übernommen.)
 Die App läuft unauffällig in der Menüleiste und nimmt im Hintergrund auf, sobald ein Spiel läuft (z. B. **Minecraft Java Edition**). Ein Tastendruck speichert die **letzten 30 Sekunden** als Clip.
 
+[Simplex Suite 1.0.40 für macOS und Simplex Remote Build 40 für iPhone und iPad herunterladen](downloads/README.md)
+
 ## 📱 Remote-Zugang mit Simplex Remote für iPhone und iPad
 
 | | |
@@ -38,7 +40,7 @@ Die App läuft unauffällig in der Menüleiste und nimmt im Hintergrund auf, sob
 
 ### Themes, eigene Bilder und JavaScript-Widgets
 
-Wähle im Deck oben über die Palette **Studio**, **Graphit**, **Papier** oder **Blockwelt**. Unter **Bearbeiten → Icon und Bild** kannst du ein Systemsymbol angeben, ein eigenes Bild oder GIF wählen, einen Text- oder Emoji-Platzhalter setzen oder das Icon ausblenden. Importierte Bilder können als Icon oder als Hintergrund der Taste dienen. Icon-Größe, Titelanzeige und Akzentfarbe lassen sich pro Taste einstellen. Die Suite übernimmt eine Kopie in ihren Anwendungsdaten. **Einstellungen → Deck** enthält die Vorschau der Themes und den Schalter für GIF-Animationen.
+Wähle im Deck oben über die Palette **Studio**, **Graphit**, **Papier** oder das Minecraft-inspirierte Theme **Blockwelt**. Unter **Bearbeiten → Icon und Bild** kannst du ein Systemsymbol angeben, ein eigenes Bild oder GIF wählen, einen Text- oder Emoji-Platzhalter setzen oder das Icon ausblenden. Importierte Bilder können als Icon oder als Hintergrund der Taste dienen. Icon-Größe, Titelanzeige und Akzentfarbe lassen sich pro Taste einstellen. Die Suite übernimmt eine Kopie in ihren Anwendungsdaten. **Einstellungen → Deck** enthält die Vorschau der Themes und den Schalter für GIF-Animationen.
 
 Ein eigenes Widget legst du über **Hinzufügen → JavaScript-Widget** an. Die Vorschau im Editor führt deinen Entwurf aus und zeigt das Ergebnis oder einen Skriptfehler. Das Widget kann beim Antippen oder in festgelegten Intervallen aktualisieren. Die lokale JavaScript-Laufzeit stellt die folgenden Werte über `mac` bereit.
 
@@ -61,7 +63,7 @@ return {
 };
 ```
 
-Widgets haben ein Zeitlimit von drei Sekunden pro Lauf. Sie erhalten ausschließlich die Widget-Daten und die JavaScript-Standardbibliothek. Sollen beim Tippen Apps oder Shell-Skripte starten, erstelle dafür eine Makro-Taste. Über Sidecar erscheinen Bilder, Themes und Widget-Ergebnisse direkt auf dem iPad.
+Widgets haben ein Zeitlimit von drei Sekunden pro Lauf. Sie erhalten ausschließlich die Widget-Daten und die JavaScript-Standardbibliothek. Sollen beim Tippen Apps oder Shell-Skripte starten, erstelle dafür eine Makro-Taste. Bilder, Themes und JavaScript-Widgets sind Teil des Mac-Decks. Auf dem iPad zeigt **Sidecar** dieses Deck mit allen Anpassungen. Die eigenständige App **Simplex Remote** hat ihr eigenes Tastenraster für Fernsteuerung und Makros.
 
 ## Suite-Werkzeuge
 
