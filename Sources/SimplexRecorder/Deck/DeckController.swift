@@ -13,21 +13,15 @@ final class DeckController: ObservableObject {
             if let data = try? JSONEncoder().encode(configuration) {
                 UserDefaults.standard.set(data, forKey: Self.defaultsKey)
             }
-            if !configuration.ipadEnabled { peers.removeAll() }
-            updatePresence()
-            publish()
             refreshServers()
             updateWidgetSampling()
             refreshLiveStatus()
         }
     }
-    @Published private(set) var ipadCount = 0
     @Published private(set) var readings: [UUID: Reading] = [:]
     @Published private(set) var runs: [UUID: Run] = [:]
-    @Published private(set) var shareRequest: DeckButton?
     @Published private(set) var widgetRequests: [UUID: Int] = [:]
     @Published private(set) var deckFullScreen = false
-    private var scriptResults: [UUID: (DeckScriptDefinition, DeckScriptEngine.Output)] = [:]
 
     struct Reading {
         let host: String
@@ -48,17 +42,13 @@ final class DeckController: ObservableObject {
     }
 
     private static let defaultsKey = "simplex.deck.configuration.v1"
-    private var peers: [UUID: DeckPeer] = [:]
     private var localVisible = false
     private var liveSampling: Task<Void, Never>?
     private var powerConfirmationOpen = false
     private var maintenance: Task<Void, Never>?
-    private var pendingPreviews: [UUID: UUID] = [:]
     private var queries: Set<UUID> = []
     private var lastQueries: [UUID: TimeInterval] = [:]
     private var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
-    private var remoteAllowed: Bool { configuration.ipadEnabled && RemoteConfig.shared.allowControl }
-    private var remoteConnected: Bool { RemoteAgent.shared.state == .connected }
 
     private init() {
         configuration = UserDefaults.standard.data(forKey: Self.defaultsKey)
@@ -91,7 +81,6 @@ final class DeckController: ObservableObject {
         guard item.valid, item.steps.count <= Self.stepLimit else { return }
         if let index = configuration.buttons.firstIndex(where: { $0.id == item.id }) {
             let old = configuration.buttons[index]
-            if old.scriptWidget != item.scriptWidget { scriptResults[item.id] = nil }
             configuration.buttons[index] = item
             if old.artwork?.id != item.artwork?.id { discardArtworkIfUnused(old.artwork) }
             if old.pressSound != item.pressSound { discardSoundIfUnused(old.pressSound) }
@@ -107,7 +96,6 @@ final class DeckController: ObservableObject {
         discardArtworkIfUnused(removed?.artwork)
         discardSoundIfUnused(removed?.pressSound)
         widgetRequests[id] = nil
-        scriptResults[id] = nil
         readings[id] = nil
         lastQueries[id] = nil
         runs[id] = nil
@@ -166,16 +154,7 @@ final class DeckController: ObservableObject {
         }
         guard !button.isArtworkOnly, runs[button.id]?.running != true else { return }
         DeckSoundPlayer.shared.play(button.pressSound)
-        if button.isSingleLink {
-            run(button, share: false)
-            return
-        }
-        let connected = remoteConnected && remoteAllowed && !activePeers.isEmpty
-        switch configuration.sharing {
-        case .ask where connected: shareRequest = button
-        case .automatic where connected: run(button, share: true)
-        default: run(button, share: false)
-        }
+        run(button)
     }
 
     private func confirmPowerAction(_ action: DeckAction, button: DeckButton) {
@@ -194,156 +173,16 @@ final class DeckController: ObservableObject {
                   let current = self.configuration.buttons.first(where: { $0.id == button.id }),
                   current.steps.first?.action == action else { return }
             DeckSoundPlayer.shared.play(current.pressSound)
-            self.run(current, share: false)
+            self.run(current)
         }
-    }
-
-    func dismissShareRequest() { shareRequest = nil }
-
-    func resolveSharing(_ button: DeckButton, share: Bool) {
-        dismissShareRequest()
-        guard let current = configuration.buttons.first(where: { $0.id == button.id }), !current.serverStatus else { return }
-        run(current, share: share)
-    }
-
-    // Only Mac-configured button IDs can be invoked. Paths, arguments and scripts stay on the Mac.
-    func handle(_ type: String, message: [String: Any]) {
-        guard let client = (message["client"] as? String).flatMap(UUID.init(uuidString:)) else { return }
-        if type == "deckBye" {
-            peers[client] = nil
-            updatePresence()
-            return
-        }
-        guard remoteAllowed else {
-            RemoteAgent.shared.sendDeck(["t": "deckState", "client": client.uuidString, "enabled": false])
-            return
-        }
-        switch type {
-        case "deckHello":
-            let now = uptime
-            if var peer = peers[client], peer.isReachable(at: now), peer.canAcceptRequests {
-                peer.lastSeen = now
-                peer.visible = message["visible"] as? Bool == true
-                peers[client] = peer
-            } else if peers[client] != nil || activePeers.count < 16 {
-                peers[client] = DeckPeer(lastSeen: now, visible: message["visible"] as? Bool == true)
-            }
-            updatePresence()
-            sendSnapshot(to: client)
-            refreshServers()
-            refreshLiveStatus()
-            maintain()
-        case "deckPreviewReady":
-            guard let peer = peers[client], peer.isReachable(at: uptime),
-                  (message["token"] as? String).flatMap(UUID.init(uuidString:)) == peer.token,
-                  let run = (message["run"] as? String).flatMap(UUID.init(uuidString:)),
-                  pendingPreviews[run] == client else { return }
-            pendingPreviews[run] = nil
-        case "deckRun", "deckSave", "deckMove", "deckRemove":
-            guard consumeRequest(message, from: client) else { return }
-            let buttonID = (message["id"] as? String).flatMap(UUID.init(uuidString:))
-            if type == "deckRun", let button = configuration.buttons.first(where: { $0.id == buttonID }), button.serverStatus {
-                refresh(button, force: true)
-            } else if !InputInjector.isScreenLocked {
-                switch type {
-                case "deckRun":
-                    if let button = configuration.buttons.first(where: { $0.id == buttonID }), button.remoteAllowed {
-                        if button.widget == .music || (button.widget == .live && button.displayedLiveSections.contains(.music)) {
-                            if let command = (message["media"] as? String).flatMap(DeckMediaCommand.init(rawValue:)),
-                               GameWindowAssistant.isTrusted {
-                                DeckSoundPlayer.shared.play(button.pressSound)
-                                command.key.post()
-                            }
-                        } else {
-                            DeckSoundPlayer.shared.play(button.pressSound)
-                            if let widget = button.widget { activate(widget, for: button.id) } else { run(button, share: false) }
-                        }
-                    }
-                case "deckSave": saveFromIPad(message, buttonID: buttonID)
-                case "deckMove":
-                    if let buttonID, let offset = message["offset"] as? Int, [-1, 1].contains(offset) {
-                        move(buttonID, by: offset)
-                    }
-                case "deckRemove":
-                    if let buttonID { remove(buttonID) }
-                default: break
-                }
-            }
-            sendSnapshot(to: client)
-        default: break
-        }
-    }
-
-    private func consumeRequest(_ message: [String: Any], from client: UUID) -> Bool {
-        guard var peer = peers[client], peer.isReachable(at: uptime), peer.visible,
-              let token = (message["token"] as? String).flatMap(UUID.init(uuidString:)),
-              let request = (message["request"] as? String).flatMap(UUID.init(uuidString:)),
-              peer.consume(token: token, request: request) else { return false }
-        peers[client] = peer
-        return true
-    }
-
-    private func saveFromIPad(_ message: [String: Any], buttonID: UUID?) {
-        guard let title = (message["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !title.isEmpty, let symbol = message["symbol"] as? String, DeckButton.symbols.contains(symbol),
-              let color = (message["color"] as? String).flatMap(DeckColor.init(rawValue:)) else { return }
-        var button: DeckButton
-        if message["id"] != nil {
-            guard let existing = configuration.buttons.first(where: { $0.id == buttonID }) else { return }
-            button = existing
-        } else {
-            guard configuration.buttons.count < Self.buttonLimit else { return }
-            let value = message["value"] as? String ?? ""
-            guard value.utf8.count <= 2048 else { return }
-            switch message["preset"] as? String {
-            case "server":
-                button = DeckButton(serverStatus: true, steps: [])
-            case "prism":
-                guard !value.contains("/"), !value.contains("\\"),
-                      value.rangeOfCharacter(from: .controlCharacters) == nil else { return }
-                button = DeckButton(steps: [DeckStep(action: .prism, value: value)])
-            case "link": button = DeckButton(steps: [DeckStep(action: .link, value: value)])
-            case "clip": button = DeckButton(steps: [DeckStep(action: .clip)])
-            case "screenshot": button = DeckButton(steps: [DeckStep(action: .screenshot)])
-            case "pause": button = DeckButton(steps: [DeckStep(action: .pause)])
-            case "copy":
-                guard let source = UUID(uuidString: value), let template = configuration.buttons.first(where: { $0.id == source })
-                else { return }
-                button = template
-                button.id = UUID()
-                button.position = nil
-            default: return
-            }
-        }
-        button.title = String(title.prefix(48))
-        button.symbol = symbol
-        button.color = color
-        save(button)
-    }
-
-    func connectionReset() {
-        peers.removeAll()
-        pendingPreviews.removeAll()
-        updatePresence()
-    }
-
-    private var activePeers: [UUID: DeckPeer] {
-        let now = uptime
-        return peers.filter { $0.value.isReachable(at: now) }
-    }
-
-    private func updatePresence() {
-        peers = activePeers
-        if ipadCount != peers.count { ipadCount = peers.count }
     }
 
     private func maintain() {
-        guard maintenance == nil, localVisible || !peers.isEmpty else { return }
+        guard maintenance == nil, localVisible else { return }
         maintenance = Task { [weak self] in
             while let self {
                 try? await Task.sleep(for: .seconds(3))
-                self.updatePresence()
-                guard self.localVisible || !self.peers.isEmpty else {
+                guard self.localVisible else {
                     self.maintenance = nil
                     return
                 }
@@ -354,7 +193,7 @@ final class DeckController: ObservableObject {
     }
 
     private func refreshLiveStatus() {
-        let visible = localVisible || activePeers.values.contains(where: \.visible)
+        let visible = localVisible
         let widgets = configuration.buttons
         let sections = Set(widgets.filter { $0.widget == .live }.flatMap(\.displayedLiveSections))
         let music = visible && (widgets.contains { $0.widget == .music } || sections.contains(.music))
@@ -371,7 +210,7 @@ final class DeckController: ObservableObject {
     }
 
     private func refreshServers() {
-        guard localVisible || activePeers.values.contains(where: \.visible) else { return }
+        guard localVisible else { return }
         for button in configuration.buttons where button.serverStatus { refresh(button) }
     }
 
@@ -394,7 +233,6 @@ final class DeckController: ObservableObject {
                 return
             }
             readings[button.id] = Reading(host: button.serverHost, port: button.port, players: players)
-            publish()
         }
     }
 
@@ -410,11 +248,6 @@ final class DeckController: ObservableObject {
         if widget == .script { widgetRequests[id, default: 0] &+= 1 }
     }
 
-    func recordScriptResult(_ output: DeckScriptEngine.Output, definition: DeckScriptDefinition, for id: UUID) {
-        guard configuration.buttons.contains(where: { $0.id == id && $0.scriptWidget == definition }) else { return }
-        scriptResults[id] = (definition, output)
-    }
-
     func scriptMetrics() -> DeckScriptEngine.Metrics {
         let app = AppState.shared
         let system = SystemMonitor.shared.snapshot
@@ -428,58 +261,16 @@ final class DeckController: ObservableObject {
         )
     }
 
-    func widgetText(_ widget: DeckWidget, buttonID: UUID) -> String {
-        let app = AppState.shared
-        let system = SystemMonitor.shared.snapshot
-        switch widget {
-        case .clock: return Date.now.formatted(.dateTime.hour().minute())
-        case .system: return "CPU \(Int(system.cpuUsage * 100)) % · RAM \(Int(system.memoryFraction * 100)) %"
-        case .cpu: return "\(Int(system.cpuUsage * 100)) %"
-        case .gpu: return system.gpuUsage.map { "\(Int($0 * 100)) %" } ?? "Nicht verfügbar"
-        case .memory: return "\(Int(system.memoryFraction * 100)) %"
-        case .temperature: return system.temperatureText
-        case .music:
-            let status = DeckLiveStatus.shared
-            return status.music.map { [$0.title, $0.artist].filter { !$0.isEmpty }.joined(separator: " · ") } ?? status.musicStatus
-        case .live: return "Live-Übersicht"
-        case .sidecar: return DeckLiveStatus.shared.sidecar
-        case .replay: return app.isRecording ? "\(Int(app.bufferedSeconds)) s im Puffer" : "Replay-Puffer aus"
-        case .recording: return ScreenRecorder.shared.isRecording ? "Aufnahme läuft" : "Keine Bildschirmaufnahme"
-        case .script: return scriptResults[buttonID]?.1.value ?? scriptResults[buttonID]?.1.detail ?? "JavaScript-Widget"
-        }
-    }
-
-    private func run(_ button: DeckButton, share: Bool) {
+    private func run(_ button: DeckButton) {
         guard button.valid, !button.isArtworkOnly, runs[button.id]?.running != true else { return }
         let id = UUID()
         let total = button.steps.count
         let minecraftDefaults = configuration.minecraftDefaults
         runs[button.id] = Run(id: id, text: "Startet …", running: true)
-        if share && remoteConnected && remoteAllowed {
-            let screen = configuration.shareScreen && !RemoteAgent.shared.streaming && Permissions.hasScreenRecording
-            let targets = activePeers
-            let previewTarget = screen && pendingPreviews.isEmpty
-                ? targets.max(by: { $0.value.lastSeen < $1.value.lastSeen })?.key
-                : nil
-            pendingPreviews[id] = previewTarget
-            for client in targets.keys {
-                RemoteAgent.shared.sendDeck(["t": "deckOffer", "client": client.uuidString,
-                                             "run": id.uuidString, "screen": client == previewTarget])
-            }
-        }
-        publish()
-
         Task {
-            // Start the macro once the iPad shows its first frame, or continue if it cannot open the preview.
-            for _ in 0..<30 {
-                guard pendingPreviews[id] != nil else { break }
-                try? await Task.sleep(for: .milliseconds(100))
-            }
-            pendingPreviews[id] = nil
             do {
                 for (index, step) in button.steps.enumerated() {
                     runs[button.id]?.text = total > 1 ? "\(index + 1)/\(total) · \(step.action.title)" : step.action.title
-                    publish()
                     try await perform(step, minecraftDefaults: minecraftDefaults)
                 }
                 let text = button.steps.allSatisfy { $0.action == .minecraft } ? "Befehle gesendet" : "Ausgeführt"
@@ -488,7 +279,6 @@ final class DeckController: ObservableObject {
                 let text = (error as? StepError)?.message ?? (error as? LocalizedError)?.errorDescription ?? "Aktion fehlgeschlagen"
                 runs[button.id] = Run(id: id, text: text, running: false, failed: true)
             }
-            publish()
         }
     }
 
@@ -590,60 +380,5 @@ final class DeckController: ObservableObject {
         } catch {
             throw StepError(message: "Prozess ließ sich nicht starten")
         }
-    }
-
-    private func publish() {
-        guard remoteConnected else { return }
-        for client in activePeers.keys { sendSnapshot(to: client) }
-    }
-
-    private func sendSnapshot(to client: UUID) {
-        guard remoteAllowed, let peer = peers[client] else { return }
-        let locked = InputInjector.isScreenLocked
-        var message: [String: Any] = ["t": "deckState", "client": client.uuidString, "enabled": true,
-                                      "token": peer.token.uuidString, "locked": locked]
-        if peer.visible {
-            let live = DeckLiveStatus.shared
-            message["buttons"] = configuration.buttons.map { button -> [String: Any] in
-                var data: [String: Any] = ["id": button.id.uuidString, "title": button.title,
-                                          "symbol": button.symbol, "color": button.color.rawValue,
-                                          "enabled": button.widget.map { $0 == .replay } ?? (button.serverStatus || button.remoteAllowed),
-                                          "server": button.serverStatus]
-                if button.serverStatus {
-                    data["text"] = reading(for: button)?.text ?? "Status wird geladen …"
-                } else if let widget = button.widget {
-                    data["widget"] = widget.rawValue
-                    data["columns"] = min(button.tileSize.columns, 32)
-                    if locked && (widget == .live || widget == .music || widget == .sidecar) {
-                        data["text"] = "Mac gesperrt"
-                        return data
-                    }
-                    let sections = button.displayedLiveSections
-                    if widget == .live {
-                        data["live"] = sections.compactMap { section -> String? in
-                            switch section {
-                            case .music: return self.widgetText(.music, buttonID: button.id)
-                            case .network: return live.network
-                            case .sidecar: return live.sidecar
-                            case .clock: return Date.now.formatted(.dateTime.hour().minute())
-                            case .notifications: return nil
-                            }
-                        }
-                    } else {
-                        data["text"] = widgetText(widget, buttonID: button.id)
-                    }
-                    if widget == .music || (widget == .live && sections.contains(.music)) {
-                        data["media"] = GameWindowAssistant.isTrusted
-                    }
-                } else if let run = runs[button.id] {
-                    data["run"] = run.id.uuidString
-                    data["text"] = run.text
-                    data["running"] = run.running
-                    data["failed"] = run.failed
-                }
-                return data
-            }
-        }
-        RemoteAgent.shared.sendDeck(message)
     }
 }

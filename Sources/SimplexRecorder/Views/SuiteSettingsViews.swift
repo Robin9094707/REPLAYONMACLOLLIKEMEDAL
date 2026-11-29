@@ -84,6 +84,8 @@ struct KeyboardSettingsView: View {
 
 struct SystemSettingsView: View {
     @ObservedObject private var suite = SuiteSettings.shared
+    @ObservedObject private var clipboard = ClipboardHistory.shared
+    @ObservedObject private var awake = AwakeTimer.shared
 
     var body: some View {
         Form {
@@ -157,6 +159,53 @@ struct SystemSettingsView: View {
             }
 
             Section {
+                Toggle("Verlauf aktivieren", isOn: $suite.clipboardHistory)
+                Picker("Einträge automatisch löschen nach", selection: $suite.clipboardDays) {
+                    ForEach([1, 3, 7, 14, 30], id: \.self) { days in
+                        Text(days == 1 ? "1 Tag" : "\(days) Tagen").tag(days)
+                    }
+                }
+                if suite.clipboardHistory {
+                    Toggle("Verlauf öffnen mit \(ClipboardHistory.shortcut.displayString)", isOn: $suite.clipboardShortcut)
+                    if suite.clipboardShortcut && !clipboard.shortcutAvailable {
+                        Text("Das Tastenkürzel ist derzeit nicht verfügbar. Öffne den Verlauf über das Menüleistensymbol.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    ForEach(suite.clipboardExclusions, id: \.self) { id in
+                        HStack {
+                            AppLabel(bundleID: id)
+                            Spacer()
+                            Button("Ausnahme entfernen", systemImage: "minus.circle") {
+                                suite.clipboardExclusions.removeAll { $0 == id }
+                            }
+                            .labelStyle(.iconOnly)
+                        }
+                    }
+                    Button("App vom Verlauf ausschließen …") {
+                        if let id = pickAppBundleID(), !suite.clipboardExclusions.contains(id) {
+                            suite.clipboardExclusions.append(id)
+                        }
+                    }
+                }
+                LabeledContent("Belegter Speicher", value: clipboard.storedBytes.formattedBytes)
+                Button("Zwischenablage öffnen") { WindowManager.shared.showClipboard() }
+            } header: {
+                Text("Zwischenablage")
+            } footer: {
+                Text("Speichert Texte und Bilder bis 10 MB lokal. Dateikopien und als vertraulich markierte Inhalte werden übersprungen. Das direkte Einfügen braucht Bedienungshilfen.")
+            }
+
+            Section("Wach bleiben & Screenshots") {
+                Toggle("„Wach bleiben“ in der Menüleiste anbieten", isOn: $suite.awakeMenu)
+                if suite.awakeMenu {
+                    Toggle("Auch den Bildschirm wach halten", isOn: $suite.awakeDisplay)
+                    AwakeMenu()
+                    if let error = awake.error { Text(error).foregroundStyle(.orange) }
+                }
+                Toggle("Simplex-Screenshots zusätzlich als PNG kopieren", isOn: $suite.screenshotPNGCopy)
+            }
+
+            Section {
                 HStack {
                     Button("Taskmanager öffnen") { WindowManager.shared.showTaskManager() }
                     Button("Aufräumen & Deinstallieren") { WindowManager.shared.showCleaner() }
@@ -194,4 +243,22 @@ func pickAppBundleID() -> String? {
     panel.prompt = "Hinzufügen"
     guard panel.runModal() == .OK, let url = panel.url else { return nil }
     return Bundle(url: url)?.bundleIdentifier
+}
+
+struct AwakeMenu: View {
+    @ObservedObject private var suite = SuiteSettings.shared
+    @ObservedObject private var timer = AwakeTimer.shared
+
+    var body: some View {
+        Menu("Wach bleiben") {
+            if let deadline = timer.deadline {
+                Text("Aktiv bis \(deadline.formatted(date: .omitted, time: .shortened))")
+                Button("Beenden") { timer.stop() }
+                Divider()
+            }
+            ForEach([15, 30, 60, 120], id: \.self) { minutes in
+                Button("\(minutes) Minuten") { timer.start(minutes: minutes, keepDisplayOn: suite.awakeDisplay) }
+            }
+        }
+    }
 }

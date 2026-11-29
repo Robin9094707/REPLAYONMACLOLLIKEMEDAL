@@ -12,11 +12,6 @@ struct SimplexRemoteApp: App {
                 HomeView()
                     .opacity(showSplash ? 0 : 1)
                     .scaleEffect(showSplash ? 0.96 : 1)
-                    .allowsHitTesting(store.deckMac == nil)
-                    .accessibilityHidden(store.deckMac != nil)
-                if let mac = store.deckMac, !showSplash {
-                    DeckRemoteView(mac: mac).id(mac.id).zIndex(1)
-                }
                 if showSplash {
                     SplashView()
                         .transition(.opacity.combined(with: .scale(scale: 1.08)))
@@ -44,15 +39,6 @@ struct SimplexRemoteApp: App {
                 store.connectAll()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
                     withAnimation(.spring(response: 0.7, dampingFraction: 0.85)) { showSplash = false }
-                }
-            }
-            .task(id: scenePhase) {
-                guard store.supportsDeck else { return }
-                store.setDeckForeground(scenePhase == .active)
-                guard scenePhase == .active else { return }
-                while !Task.isCancelled {
-                    store.announceDeck()
-                    try? await Task.sleep(for: .seconds(4))
                 }
             }
             .onOpenURL { url in

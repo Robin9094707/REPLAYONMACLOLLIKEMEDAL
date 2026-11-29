@@ -20,7 +20,7 @@ Verbindet **Simplex Suite (Mac)** und **Simplex Remote (iPhone)** von überall. 
    - **Port:** z. B. `8765`. Der Server liest auch die Umgebungsvariable `PORT`.
 4. Instanz starten. In der Konsole steht:
    ```
-   Simplex Relay 1.2.0
+   Simplex Relay 1.3.0
    Adresse:   http://0.0.0.0:8765   (WebSocket: /ws)
    Passwort:  Xy7…
    ```
@@ -91,3 +91,9 @@ Geteilte Clips sind **nicht** Ende-zu-Ende verschlüsselt: Wer den Link kennt, k
 2. **iPhone:** Simplex Remote → **+** → QR-Code vom Mac scannen. Fertig.
 
 Im Browser zeigt `https://remote.deine-domain.de/` die Web-Galerie, `…/status` den Serverstatus, `…/health` antwortet mit `ok`.
+
+## Alben und Sprache der Freigabeseiten
+
+Beim Aktualisieren den vorhandenen Ordner `clips/` (beziehungsweise `SIMPLEX_CLIPS`) und die Konfiguration behalten. Alben liegen separat in `clips/albums.json` und verweisen auf vorhandene Clip-IDs. Alben sind zunächst privat. Über „Album teilen“ entsteht ein Link, der sich unabhängig von den Einzelclip-Links widerrufen lässt.
+
+Für **Deutsch aus Deutschland, Englisch aus anderen Ländern** muss der GeoIP-Reverse-Proxy den Ländercode des Besuchers liefern. Setze in `simplex_relay.json` dafür zum Beispiel `"country_header": "CF-IPCountry"` bei aktiviertem Cloudflare IP Geolocation oder `"country_header": "X-Country-Code"` bei einem eigenen GeoIP-Proxy. Der Proxy muss den Header überschreiben und den Origin vor direktem Zugriff schützen. Ohne gültigen Ländercode wählt der Relay Deutsch für die bevorzugte Browser-Sprache `de`/`de-DE` und sonst Englisch. Auf der Freigabeseite steht zusätzlich ein Sprachumschalter.

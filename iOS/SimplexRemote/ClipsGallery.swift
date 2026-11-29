@@ -8,7 +8,8 @@ extension Notification.Name {
 }
 
 struct ServerClip: Identifiable, Hashable {
-    let id: String
+    let clipID: String
+    var id: String { "\(server)|\(clipID)" }
     let name: String
     let game: String
     let mac: String
@@ -27,7 +28,7 @@ struct ServerClip: Identifiable, Hashable {
         guard let id = json["id"] as? String,
               let url = (json["url"] as? String).flatMap(URL.init(string:)),
               let share = (json["shareUrl"] as? String).flatMap(URL.init(string:)) else { return nil }
-        self.id = id
+        self.clipID = id
         self.name = json["name"] as? String ?? "Clip"
         self.game = json["game"] as? String ?? ""
         self.mac = json["mac"] as? String ?? ""
@@ -69,6 +70,10 @@ final class ClipsStore: ObservableObject {
 
     private var macs: [PairedMac] = []
     private var reloadTask: Task<Void, Never>?
+    private var activeLoad: Task<Void, Never>?
+    private var currentServers: [AlbumServer] = []
+    private var loadID = UUID()
+    private var cachedEntries: [[String: Any]] = []
     private var observer: NSObjectProtocol?
 
     private static var cacheURL: URL {
@@ -80,6 +85,7 @@ final class ClipsStore: ObservableObject {
         URLCache.shared = URLCache(memoryCapacity: 64 << 20, diskCapacity: 512 << 20)
         if let data = try? Data(contentsOf: Self.cacheURL),
            let entries = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] {
+            cachedEntries = entries
             clips = entries.compactMap { entry in
                 guard let server = entry["server"] as? String, let clip = entry["clip"] as? [String: Any] else { return nil }
                 return ServerClip(json: clip, server: server)
@@ -120,16 +126,45 @@ final class ClipsStore: ObservableObject {
         }
     }
 
+    func albumServers(from macs: [PairedMac]) -> [AlbumServer] {
+        servers(from: macs).compactMap { credentials in
+            guard let base = Self.baseURL(credentials.server) else { return nil }
+            return AlbumServer(id: credentials.server, title: base.host ?? credentials.server,
+                               api: AlbumAPI(base: base, password: credentials.password))
+        }
+    }
+
     func load(macs: [PairedMac]) async {
         self.macs = macs
+        let servers = albumServers(from: macs)
+        if let activeLoad, currentServers == servers {
+            await activeLoad.value
+            return
+        }
+        activeLoad?.cancel()
+        currentServers = servers
+        let id = UUID()
+        loadID = id
+        let task = Task { await fetch(servers, id: id) }
+        activeLoad = task
+        await task.value
+    }
+
+    private func fetch(_ credentials: [AlbumServer], id: UUID) async {
         loading = true
-        defer { loading = false }
-        let servers = servers(from: macs)
+        defer {
+            if loadID == id {
+                loading = false
+                activeLoad = nil
+            }
+        }
         typealias Fetch = (server: String, clips: [[String: Any]], storage: ServerStorage?, error: String?)
         let results: [Fetch] = await withTaskGroup(of: Fetch.self) { group in
-            for (server, password) in servers {
+            for entry in credentials {
                 group.addTask {
-                    guard let base = ClipsStore.baseURL(server) else { return (server, [], nil, nil) }
+                    let server = entry.id
+                    let base = entry.api.base
+                    let password = entry.api.password
                     var request = URLRequest(url: base.appendingPathComponent("api/clips"))
                     request.setValue("Bearer \(password)", forHTTPHeaderField: "Authorization")
                     request.cachePolicy = .reloadIgnoringLocalCacheData
@@ -147,7 +182,8 @@ final class ClipsStore: ObservableObject {
                         }
                         return (server, json["clips"] as? [[String: Any]] ?? [], storage, nil)
                     } catch {
-                        return (server, [], nil, error.localizedDescription)
+                        let aborted = error is CancellationError || (error as? URLError)?.code == .cancelled
+                        return (server, [], nil, aborted ? nil : error.localizedDescription)
                     }
                 }
             }
@@ -156,27 +192,26 @@ final class ClipsStore: ObservableObject {
             return all
         }
 
-        var all: [ServerClip] = []
-        var cache: [[String: Any]] = []
-        var firstError: String?
-        var anySuccess = false
-        for r in results {
-            if let e = r.error { firstError = firstError ?? e; continue }
-            anySuccess = true
-            if let s = r.storage { storage[r.server] = s }
-            for json in r.clips {
-                if let clip = ServerClip(json: json, server: r.server) {
-                    all.append(clip)
-                    cache.append(["server": r.server, "clip": json])
-                }
-            }
+        guard loadID == id, !Task.isCancelled else { return }
+        let configured = Set(credentials.map(\.id))
+        let successful = Set(results.filter { $0.error == nil && $0.storage != nil }.map(\.server))
+        var cache = cachedEntries.filter {
+            guard let server = $0["server"] as? String else { return false }
+            return configured.contains(server) && !successful.contains(server)
         }
-        error = firstError
-        guard anySuccess || servers.isEmpty else { return } // offline: keep the cached list
-        let sorted = all.sorted { $0.created > $1.created }
-        if sorted.map(\.id) != clips.map(\.id) || sorted != clips {
-            withAnimation(.snappy) { clips = sorted }
+        storage = storage.filter { configured.contains($0.key) }
+        for result in results {
+            guard successful.contains(result.server) else { continue }
+            storage[result.server] = result.storage
+            cache.append(contentsOf: result.clips.map { ["server": result.server, "clip": $0] })
         }
+        error = results.compactMap(\.error).first
+        cachedEntries = cache
+        let sorted = cache.compactMap { entry -> ServerClip? in
+            guard let server = entry["server"] as? String, let clip = entry["clip"] as? [String: Any] else { return nil }
+            return ServerClip(json: clip, server: server)
+        }.sorted { $0.created == $1.created ? $0.id < $1.id : $0.created > $1.created }
+        if sorted != clips { withAnimation(.snappy) { clips = sorted } }
         if let data = try? JSONSerialization.data(withJSONObject: cache) {
             try? data.write(to: Self.cacheURL, options: .atomic)
         }
@@ -196,12 +231,12 @@ final class ClipsStore: ObservableObject {
             request.httpMethod = "POST"
             request.setValue("Bearer \(password)", forHTTPHeaderField: "Authorization")
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try? JSONSerialization.data(withJSONObject: ["ids": group.map(\.id)])
+            request.httpBody = try? JSONSerialization.data(withJSONObject: ["ids": group.map(\.clipID)])
             let response = try? await URLSession.shared.data(for: request)
             if (response?.1 as? HTTPURLResponse)?.statusCode == 404 {
                 // Server 1.1 has no bulk delete – one by one.
                 for clip in group {
-                    var single = URLRequest(url: base.appendingPathComponent("api/clips/\(clip.id)"))
+                    var single = URLRequest(url: base.appendingPathComponent("api/clips/\(clip.clipID)"))
                     single.httpMethod = "DELETE"
                     single.setValue("Bearer \(password)", forHTTPHeaderField: "Authorization")
                     _ = try? await URLSession.shared.data(for: single)
@@ -222,7 +257,7 @@ enum ClipActions {
         guard status == .authorized || status == .limited else { return "Kein Zugriff auf Fotos" }
         do {
             let (temp, _) = try await URLSession.shared.download(from: clip.url)
-            let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(clip.id).mp4")
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).mp4")
             try? FileManager.default.removeItem(at: file)
             try FileManager.default.moveItem(at: temp, to: file)
             try await PHPhotoLibrary.shared().performChanges {
@@ -261,11 +296,22 @@ private struct DaySection: Identifiable {
 
 // MARK: - Gallery (like the Photos app)
 
+private struct AlbumSheet: Identifiable {
+    let id = UUID()
+    var server: String? = nil
+    var clips: Set<String> = []
+}
+
 struct ClipsGalleryView: View {
     @EnvironmentObject private var macStore: MacStore
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var store = ClipsStore.shared
-    @State private var filter = "Alle"
+    @State private var filter: String?
+    @State private var query = ""
+    @State private var dateFilter: ClipDateFilter = .any
+    @State private var date = Date()
+    @State private var newestFirst = true
+    @State private var albumSheet: AlbumSheet?
     @State private var viewerStart: ServerClip?
     @State private var selecting = false
     @State private var selection = Set<String>()
@@ -277,13 +323,19 @@ struct ClipsGalleryView: View {
     private let tileWidths: [CGFloat] = [380, 175, 118, 86]
     private let spacing: CGFloat = 3
 
-    private var games: [String] {
+    private var games: [String?] {
         var counts: [String: Int] = [:]
-        for clip in store.clips { counts[clip.title, default: 0] += 1 }
-        return ["Alle"] + counts.sorted { $0.value > $1.value }.map(\.key)
+        for clip in store.clips where !clip.game.isEmpty { counts[clip.game, default: 0] += 1 }
+        return [nil] + counts.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }.map { Optional($0.key) }
     }
 
-    private var visible: [ServerClip] { store.clips.filter { filter == "Alle" || $0.title == filter } }
+    private var visible: [ServerClip] {
+        let filtered = store.clips.filter {
+            (filter == nil || $0.game == filter) && dateFilter.includes($0.created, day: date)
+                && ClipDateFilter.matches(query, date: $0.created, fields: [$0.name, $0.game, $0.mac])
+        }
+        return newestFirst ? filtered : Array(filtered.reversed())
+    }
 
     private var sections: [DaySection] {
         var result: [DaySection] = []
@@ -305,7 +357,8 @@ struct ClipsGalleryView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     header
-                    if games.count > 2 { chips }
+                    filters
+                    if games.count > 1 { chips }
                     if let error = store.error {
                         Label(error, systemImage: "exclamationmark.triangle.fill")
                             .font(.footnote).foregroundStyle(.orange)
@@ -360,6 +413,11 @@ struct ClipsGalleryView: View {
         }
         .foregroundStyle(.white)
         .task { await store.load(macs: macStore.macs) }
+        .sheet(item: $albumSheet) { sheet in
+            let servers = store.albumServers(from: macStore.macs)
+            AlbumLibraryView(servers: sheet.server.map { id in servers.filter { $0.id == id } } ?? servers,
+                             preselectedClips: sheet.clips)
+        }
         .fullScreenCover(item: $viewerStart) { start in
             ClipViewer(clips: visible, startID: start.id)
                 .environmentObject(macStore)
@@ -417,12 +475,55 @@ struct ClipsGalleryView: View {
         return limit > 1 ? "\(count) · \(used.bytesText) von \(limit.bytesText)" : count
     }
 
+    private var filters: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Titel, Spiel, Mac oder Datum", text: $query)
+                    .autocorrectionDisabled()
+                if !query.isEmpty {
+                    Button("Suche leeren", systemImage: "xmark.circle.fill") { query = "" }
+                        .labelStyle(.iconOnly).buttonStyle(.plain)
+                }
+            }
+            .padding(12).glassCard()
+            ViewThatFits(in: .horizontal) {
+                HStack { filterControls }
+                VStack(alignment: .leading) { filterControls }
+            }
+            if dateFilter == .day {
+                DatePicker("Aufnahmedatum", selection: $date, displayedComponents: .date)
+            }
+        }
+        .padding(.horizontal, 6)
+    }
+
+    private var filterControls: some View {
+        HStack {
+            Button("Alben", systemImage: "folder") { albumSheet = AlbumSheet() }
+            Spacer()
+            Menu {
+                Picker("Zeitraum", selection: $dateFilter) {
+                    ForEach(ClipDateFilter.allCases) { Text($0.rawValue).tag($0) }
+                }
+                Picker("Sortierung", selection: $newestFirst) {
+                    Text("Neueste zuerst").tag(true)
+                    Text("Älteste zuerst").tag(false)
+                }
+            } label: {
+                Label(dateFilter.rawValue, systemImage: "line.3.horizontal.decrease.circle")
+            }
+        }
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(.white)
+    }
+
     private var chips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(games, id: \.self) { game in
                     Button { withAnimation(.snappy) { filter = game } } label: {
-                        Text(game).font(.subheadline.weight(.semibold))
+                        Text(game ?? "Alle").font(.subheadline.weight(.semibold))
                             .padding(.horizontal, 14).padding(.vertical, 8)
                     }
                     .glassCapsule(tint: filter == game ? .purple : nil)
@@ -440,8 +541,8 @@ struct ClipsGalleryView: View {
                     .frame(width: 76, height: 76)
                 Image(systemName: "play.fill").font(.system(size: 30, weight: .bold))
             }
-            Text("Noch keine Clips auf dem Server").font(.headline)
-            Text("Jeder Clip, den du am Mac speicherst, landet automatisch hier.")
+            Text(store.clips.isEmpty ? "Noch keine Clips auf dem Server" : "Keine Treffer").font(.headline)
+            Text(store.clips.isEmpty ? "Aktiviere den automatischen Upload am Mac, um Clips hier zu sehen." : "Ändere den Suchbegriff oder die Filter.")
                 .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
         .padding(28)
@@ -504,6 +605,9 @@ struct ClipsGalleryView: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
+            Button("Zu Album hinzufügen", systemImage: "folder.badge.plus") {
+                albumSheet = AlbumSheet(server: clip.server, clips: [clip.clipID])
+            }
             ShareLink(item: clip.shareURL, subject: Text(clip.title)) { Label("Teilen", systemImage: "square.and.arrow.up") }
             Button { ClipActions.copyLink(clip); show("Link kopiert") } label: { Label("Link kopieren", systemImage: "link") }
             Button {

@@ -9,6 +9,8 @@ struct MenuContentView: View {
     @EnvironmentObject private var storage: StorageMonitor
     @EnvironmentObject private var detector: GameDetector
 
+    @ObservedObject private var suite = SuiteSettings.shared
+
     var body: some View {
         Text(state.statusLine)
         if state.isRecording {
@@ -120,6 +122,10 @@ struct MenuContentView: View {
 
         Divider()
 
+        if suite.clipboardHistory {
+            Button("Zwischenablage …") { WindowManager.shared.showClipboard() }
+        }
+        if suite.awakeMenu { AwakeMenu() }
         Button("Simplex Deck öffnen …") { WindowManager.shared.showDeck() }
         Button("Einstellungen …") { WindowManager.shared.showSettings() }
             .keyboardShortcut(",")

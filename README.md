@@ -5,9 +5,9 @@
 (Früher „Simplex Recorder“. Einstellungen werden übernommen.)
 Die App läuft unauffällig in der Menüleiste und nimmt im Hintergrund auf, sobald ein Spiel läuft (z. B. **Minecraft Java Edition**). Ein Tastendruck speichert die **letzten 30 Sekunden** als Clip.
 
-[Simplex Suite 1.0.42 für macOS und Simplex Remote für iPhone und iPad herunterladen](downloads/README.md)
+[Simplex Suite für macOS, Simplex Remote für iPhone und Python-Relay herunterladen](downloads/README.md)
 
-## 📱 Remote-Zugang mit Simplex Remote für iPhone und iPad
+## 📱 Remote-Zugang mit Simplex Remote für iPhone
 
 | | |
 |---|---|
@@ -25,20 +25,28 @@ Die App läuft unauffällig in der Menüleiste und nimmt im Hintergrund auf, sob
 
 **Grenzen:** Vor der Anmeldung (nach einem Neustart mit FileVault) läuft keine App, die Suite startet ab dem Login automatisch. Entsperren per Face ID funktioniert bei gesperrtem Bildschirm eines angemeldeten Benutzers.
 
+## Clips und Alben
+
+Web, iPhone und Mac können Serverclips zu Alben zusammenfassen und per Link freigeben. Entfernst du einen Clip aus einem Album oder löschst du das Album, bleiben die Originale und ihre eigenen Links erhalten. Über **Freigabe beenden** wird der Albumlink ungültig. Die Suche kombiniert Titel, Spiel und Datum. Für Alben den Relay auf Version 1.3 aktualisieren und das bestehende Clip-Verzeichnis behalten.
+
+## Zwischenablage und macOS-Extras
+
+Unter **Einstellungen → System → Zwischenablage** aktivierst du den lokalen Verlauf. Das optionale Kürzel **⇧⌥⌘V** und das Menüleistensymbol öffnen die Suche. Kopiere alte Einträge zurück, füge sie mit Bedienungshilfen direkt in die vorherige App ein oder lösche sie einzeln beziehungsweise gesammelt. Text und Bilder bis 10 MB pro Eintrag laufen standardmäßig nach sieben Tagen ab. Die Ansicht zeigt den belegten Speicher.
+
+Dort kannst du auch **Wach bleiben** für 15 bis 120 Minuten mit optional aktivem Bildschirm einschalten und Simplex-Screenshots als PNG in die Zwischenablage kopieren lassen.
+
 ## Simplex Deck
 
 Öffne **Simplex Deck** über das Menüleistensymbol der Suite. Mit **Taste hinzufügen** stellst du bis zu 96 Tasten zusammen. Du kannst Apps und Webseiten öffnen, lokale Skripte und Apple-Kurzbefehle ausführen, Replay-Clips speichern oder mehrere Aktionen mit Wartezeiten zu einem Makro verbinden. Farbe, Symbol und Reihenfolge sind anpassbar.
 
 - **Simplex SMP** ist als Status-Taste vorbereitet. Sie fragt die Anzahl der Spieler direkt beim Minecraft-Java-Server ab und aktualisiert sich im geöffneten Deck etwa alle 20 Sekunden. Für weitere Server gibst du deren Java-Host und TCP-Port an.
 - **Prism Launcher** startet eine bestimmte Minecraft-Instanz über ihre Instanz-ID. Die ID ist der Ordnername unter **Rechtsklick auf die Instanz → Instanzordner**.
-- **iPad**: Installiere den aktuellen Simplex-Remote-Build, kopple den Mac wie gewohnt und aktiviere am Mac **Deck → Einstellungen → Deck auf gekoppelten iPads freigeben**. Wähle in Simplex Remote den Mac und tippe auf **Simplex Deck öffnen**. Mit **+** legst du Tasten auch direkt am iPad an. Ein langer Druck bietet Bearbeiten, Verschieben und Entfernen. Skripte und Kurzbefehle richtest du am Mac ein und gibst sie bei Bedarf pro Taste für die Fernsteuerung frei.
 - **Makros vom Mac teilen**: Wähle **Nur am Mac**, **Jedes Mal fragen** oder **Automatisch bei erreichbarem iPad**. Das iPad zeigt den laufenden Schritt und das Ergebnis. Optional blendet es vorübergehend die Live-Vorschau des Mac-Bildschirms ein. Für das automatische Öffnen muss Simplex Remote auf dem entsperrten iPad im Vordergrund sein.
-- Für **Apple Sidecar** hinterlegst du den Namen deines iPads unter **Einstellungen → Deck**. Automatisches Verbinden und Vollbild sind für das ausgewählte iPad voreingestellt. Das Deck wird auf den erweiterten Bildschirm verschoben, sobald er verfügbar ist. **Verbinden & Deck öffnen** löst einen manuellen Versuch aus. Bei gespiegeltem Display wähle in macOS „Als separaten Bildschirm verwenden“. Für systemweites Vollbild auf dem iPad müssen Bildschirme in Mission Control eigene Spaces haben. Ist die Einstellung aus, wird das Deck auf dem iPad maximiert. Der automatische Verbindungsversuch nutzt die Sidecar-Schnittstelle von macOS und kann je nach Systemversion ausfallen. Das Mac-Deck lässt sich dann wie gewohnt manuell verschieben.
+- Für **Apple Sidecar** hinterlegst du den Namen deines iPads unter **Einstellungen → Deck**. Automatisches Verbinden und Vollbild sind für das ausgewählte iPad voreingestellt. Das Deck wird auf den erweiterten Bildschirm verschoben, sobald er verfügbar ist. **Verbinden & Deck öffnen** löst einen manuellen Versuch aus. Bei gespiegeltem Display wähle in macOS „Als separaten Bildschirm verwenden“. Für systemweites Vollbild auf dem iPad müssen Bildschirme in Mission Control eigene Spaces haben. Ist die Einstellung aus, wird das Deck auf dem iPad maximiert. Die Suite speichert die Position relativ zum angrenzenden Monitor. Für dein Setup verschiebst du das iPad in **Systemeinstellungen → Displays → Anordnen** unter den linken Monitor und kannst die Position unter **Deck → Einstellungen → Apple Sidecar** ausdrücklich sichern. Der automatische Verbindungsversuch nutzt die Sidecar-Schnittstelle von macOS und kann je nach Systemversion ausfallen. Das Mac-Deck lässt sich dann wie gewohnt manuell verschieben.
 - Im Deck kannst du die Rastergröße auswählen und einzelne Kacheln auf klein, normal, breit oder groß stellen. Unter **Bearbeiten** kannst du die ganze Kachel auf ein freies Feld oder auf eine andere Kachel ziehen. Ein Klick auf den Griff und danach auf das Zielfeld verschiebt sie ebenfalls. Deine Positionen und Lücken bleiben gespeichert. **Raster aufräumen** ordnet die Kacheln wieder automatisch an.
 - Unter **Hinzufügen → System-Widgets** gibt es einzelne Kacheln für CPU, GPU, Arbeitsspeicher und CPU-Temperatur. Grün, Gelb und Rot kennzeichnen die Höhe der Auslastung beziehungsweise Temperatur. Die GPU-Kachel zeigt einen Messwert, wenn macOS ihn für die Hardware bereitstellt. Ohne CPU-Temperatursensor zeigt die Temperaturkachel den Thermalstatus von macOS.
 - **Musik-Player** zeigt Titel und Interpret aus Apple Music oder Spotify am Mac. Aktiviere die Titelanzeige unter **Deck → Einstellungen → Live-Widgets** und erlaube macOS-Automation für deinen Player. Für Zurück, Play/Pause und Weiter braucht das Deck Bedienungshilfen. Die Größe „Groß“ enthält zusätzlich die Lautstärkesteuerung.
 - **Live-Übersicht** bündelt Wiedergabe, Mac-Netzwerk, Simplex-Mitteilungen, Sidecar-Status und Uhrzeit. Im Kacheleditor wählst du die Felder und die Größe, bis hin zu einer ganzen Rasterzeile. Für den WLAN-Namen kann macOS die Standortfreigabe anfordern. Der Glockenknopf öffnet die noch im macOS-Mitteilungszentrum vorhandenen Simplex-Mitteilungen. Über den kleinen Pfeil im Popover öffnest du die macOS-Mitteilungszentrale per Fn + N.
-- In **Simplex Remote** zeigt das Akku-Menü den Akkustand des iPads als Kachel oder unten im Deck. Sidecar selbst liefert dem Mac-Deck den Verbindungsstatus des ausgewählten iPads, ohne Akku-Prozent oder Angabe des aktiven Transports. Bei unterstützten iPads lässt sich unter **Einstellungen → Batterie → Batteriezustand** das 80-%-Ladelimit einschalten.
 - Unter **Deck → Einstellungen → Hintergrund** kannst du Studio, Graphit, Papier und Blockwelt einzeln dezent animieren oder ein eigenes Video einfügen. Das Video läuft stumm als Schleife und wird beim Import auf maximal 1280 × 720 bei 24 Bildern pro Sekunde gebracht. Die Option „Bewegung reduzieren“ respektiert das Deck.
 - Die Kacheloption **Tastenton** spielt einen importierten Sound. Unter **Hinzufügen → Mac-Sitzung** legst du Tasten zum Ausschalten, Neustarten oder Abmelden an. Sitzungsaktionen laufen am Mac nach Bestätigung, auch wenn du das Fenster über Sidecar bedienst.
 - Für **Minecraft Java** wählst du den Makro-Schritt „Minecraft-Befehle ausführen“ und gibst einen Befehl pro Zeile ein. Ein fehlender Schrägstrich wird ergänzt. Öffne eine Welt oder einen Server und erlaube die Bedienungshilfen. Unter **Deck → Einstellungen → Minecraft-Befehle** kannst du die Chat-Taste (zum Beispiel `E`), die Senden-Taste und die Wartezeiten für alle Makros einstellen. Unter **Steuerung** kann jeder Makro-Schritt den Deck-Standard überschreiben. Das Deck meldet das Absenden. Minecraft verarbeitet die Befehle mit den Rechten des Spielers.
@@ -74,7 +82,7 @@ return {
 };
 ```
 
-Widgets haben ein Zeitlimit von drei Sekunden pro Lauf. Sie erhalten ausschließlich die Widget-Daten und die JavaScript-Standardbibliothek. Sollen beim Tippen Apps oder Shell-Skripte starten, erstelle dafür eine Makro-Taste. Bilder, Themes und JavaScript-Widgets sind Teil des Mac-Decks. Auf dem iPad zeigt **Sidecar** dieses Deck mit allen Anpassungen. Die eigenständige App **Simplex Remote** hat ihr eigenes Tastenraster für Fernsteuerung und Makros.
+Widgets haben ein Zeitlimit von drei Sekunden pro Lauf. Sie erhalten ausschließlich die Widget-Daten und die JavaScript-Standardbibliothek. Sollen beim Tippen Apps oder Shell-Skripte starten, erstelle dafür eine Makro-Taste. Bilder, Themes und JavaScript-Widgets sind Teil des Mac-Decks. Auf dem iPad zeigt **Sidecar** dieses Deck mit allen Anpassungen. Simplex Remote für iPhone bietet weiterhin den Remote-Zugang zum Mac.
 
 ## Suite-Werkzeuge
 

@@ -46,6 +46,7 @@ import asyncio
 import hmac
 import json
 import logging
+import re
 import os
 import secrets
 import ssl
@@ -60,7 +61,7 @@ except ImportError:  # pragma: no cover
     print("Bitte zuerst installieren:  pip install aiohttp", file=sys.stderr)
     raise
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.environ.get("SIMPLEX_CONFIG", os.path.join(BASE_DIR, "simplex_relay.json"))
 MAX_MESSAGE = 16 * 1024 * 1024
@@ -433,6 +434,8 @@ class ClipStore:
         os.makedirs(self.dir, exist_ok=True)
         self.index_path = os.path.join(self.dir, "index.json")
         self.deleted_path = os.path.join(self.dir, "deleted.json")
+        self.albums_path = os.path.join(self.dir, "albums.json")
+        self.albums: Dict[str, dict] = {}
         self.clips: Dict[str, dict] = {}
         self.deleted: Dict[str, float] = {}
         self._load()
@@ -457,6 +460,18 @@ class ClipStore:
         except (OSError, ValueError, AttributeError):
             self.deleted = {}
         self._prune_tombstones()
+        try:
+            with open(self.albums_path, "r", encoding="utf-8") as fh:
+                self.albums = {album["id"]: album for album in json.load(fh)}
+        except FileNotFoundError:
+            pass
+
+    def save_albums(self, albums: Dict[str, dict]) -> None:
+        tmp = self.albums_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(list(albums.values()), fh, indent=1, ensure_ascii=False)
+        os.replace(tmp, self.albums_path)
+        self.albums = albums
 
     def _prune_tombstones(self) -> None:
         cutoff = time.time() - TOMBSTONE_DAYS * 86400
@@ -478,7 +493,9 @@ class ClipStore:
     def new_id(self) -> str:
         while True:
             cid = "".join(secrets.choice(CLIP_ID_CHARS) for _ in range(10))
-            if cid not in self.clips and cid not in self.deleted:
+            if cid not in self.clips and cid not in self.deleted and not any(
+                cid in album["clipIds"] for album in self.albums.values()
+            ):
                 return cid
 
     def by_hash(self, sha: str) -> Optional[dict]:
@@ -691,12 +708,90 @@ async def api_thumb(request: web.Request) -> web.Response:
     return web.json_response(clip_json(request, clip))
 
 
+def album_json(request: web.Request, album: dict) -> dict:
+    return {
+        "id": album["id"],
+        "name": album["name"],
+        "clipIds": [cid for cid in album["clipIds"] if cid in clip_store.clips],
+        "shareUrl": f"{base_url(request)}/a/{album['token']}" if album.get("token") else None,
+    }
+
+
+def valid_clip_ids(ids: object) -> bool:
+    return isinstance(ids, list) and len(ids) <= 10_000 and all(isinstance(cid, str) for cid in ids)
+
+
+@require_auth
+async def api_album_create(request: web.Request) -> web.Response:
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict) or body.keys() - {"name", "add"}:
+        return web.json_response({"error": "Ungültige Albumdaten"}, status=400)
+    name, add = body.get("name"), body.get("add", [])
+    if not isinstance(name, str) or not 0 < len(name.strip()) <= 120 or not valid_clip_ids(add):
+        return web.json_response({"error": "Ungültige Albumdaten"}, status=400)
+    if any(cid not in clip_store.clips for cid in add):
+        return web.json_response({"error": "Mindestens ein Clip fehlt"}, status=404)
+    album = {"id": secrets.token_urlsafe(12), "name": name.strip(),
+             "clipIds": list(dict.fromkeys(add)), "token": None}
+    clip_store.save_albums({**clip_store.albums, album["id"]: album})
+    await broadcast_clip_event("albums", [])
+    return web.json_response(album_json(request, album), status=201)
+
+
+@require_auth
+async def api_album_change(request: web.Request) -> web.Response:
+    body = {}
+    if request.method == "PATCH":
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict) or not body or body.keys() - {"name", "shared", "add", "remove"}:
+            return web.json_response({"error": "Ungültige Anfrage"}, status=400)
+
+    aid = request.match_info["aid"]
+    album = clip_store.albums.get(aid)
+    if album is None:
+        return web.json_response({"error": "Unbekanntes Album"}, status=404)
+    albums = dict(clip_store.albums)
+    if request.method == "DELETE":
+        del albums[aid]
+        clip_store.save_albums(albums)
+        await broadcast_clip_event("albums", [])
+        return web.Response(status=204)
+
+    name = body.get("name", album["name"])
+    shared = body.get("shared", bool(album["token"]))
+    add, remove = body.get("add", []), body.get("remove", [])
+    if (not isinstance(name, str) or not 0 < len(name.strip()) <= 120
+            or not isinstance(shared, bool)
+            or not valid_clip_ids(add) or not valid_clip_ids(remove)):
+        return web.json_response({"error": "Ungültige Albumdaten"}, status=400)
+    if any(cid not in clip_store.clips for cid in add):
+        return web.json_response({"error": "Mindestens ein Clip fehlt"}, status=404)
+
+    removed = set(remove)
+    members = [cid for cid in dict.fromkeys(album["clipIds"] + add)
+               if cid in clip_store.clips and cid not in removed]
+    token = (album["token"] or secrets.token_urlsafe(24)) if shared else None
+    album = {**album, "name": name.strip(), "clipIds": members, "token": token}
+    albums[aid] = album
+    clip_store.save_albums(albums)
+    await broadcast_clip_event("albums", [])
+    return web.json_response(album_json(request, album))
+
+
 @require_auth
 async def api_list(request: web.Request) -> web.Response:
     clips = sorted(clip_store.clips.values(), key=lambda c: c["created"], reverse=True)
     return web.json_response({"clips": [clip_json(request, c) for c in clips],
                               "deleted": sorted(clip_store.deleted.keys()),
-                              "storage": storage_info(), "server": VERSION})
+                              "storage": storage_info(), "server": VERSION,
+                              "albums": [album_json(request, a) for a in clip_store.albums.values()]},
+                             headers={"Cache-Control": "no-store"})
 
 
 @require_auth
@@ -797,16 +892,85 @@ def esc(text: str) -> str:
 
 
 def fill(template: str, **values: str) -> str:
-    for key, value in values.items():
-        template = template.replace("{{" + key + "}}", value)
-    return template
+    return re.sub(r"\{\{([A-Z_]+)\}\}", lambda m: values.get(m[1], m[0]), template)
+
+
+SHARE_STRINGS = {
+    "de": dict(COPY="Link kopieren", COPIED="Link kopiert", DOWNLOAD="Herunterladen", VIEWS_LABEL="Aufrufe",
+               RECORDED_BY="aufgenommen von", FOOTER="Aufgenommen mit Simplex Suite · Instant Replay für den Mac",
+               MISSING_TITLE="Dieser Link ist nicht mehr verfügbar", MISSING_BODY="Der Link ist abgelaufen oder ungültig.",
+               EMPTY_ALBUM="Dieses Album enthält noch keine Clips.", ALBUM="Geteiltes Album", CLIPS_LABEL="Clips",
+               LANGUAGE="Sprache", WATCH="Clip ansehen"),
+    "en": dict(COPY="Copy link", COPIED="Link copied", DOWNLOAD="Download", VIEWS_LABEL="views",
+               RECORDED_BY="recorded by", FOOTER="Recorded with Simplex Suite · Instant Replay for Mac",
+               MISSING_TITLE="This link is no longer available", MISSING_BODY="The link has expired or is invalid.",
+               EMPTY_ALBUM="This album has no clips yet.", ALBUM="Shared album", CLIPS_LABEL="clips",
+               LANGUAGE="Language", WATCH="Watch clip"),
+}
+
+
+def share_language(request: web.Request) -> str:
+    choice = request.query.get("lang")
+    if choice in SHARE_STRINGS:
+        return choice
+    config.reload()
+    country_header = config.data.get("country_header")
+    country = request.headers.get(country_header, "").strip().upper() if country_header else ""
+    if re.fullmatch("[A-Z]{2}", country) and country not in {"XX", "ZZ", "T1"}:
+        return "de" if country == "DE" else "en"
+    # Without a geolocating reverse proxy, use the browser's highest-priority
+    # language. Skip entries with quality zero.
+    languages = []
+    for part in request.headers.get("Accept-Language", "").split(","):
+        tag, _, quality = part.strip().lower().partition(";")
+        try:
+            score = float(quality.strip().removeprefix("q=")) if quality else 1.0
+        except ValueError:
+            continue
+        if 0 < score <= 1 and tag and tag != "*":
+            languages.append((score, tag))
+    preferred = max(languages, key=lambda item: item[0], default=(0, "en"))[1]
+    return "de" if preferred in {"de", "de-de"} else "en"
+
+
+def share_response(request: web.Request, template: str, status: int = 200, **values: str) -> web.Response:
+    lang = share_language(request)
+    page = fill(template, LANG=lang, **SHARE_STRINGS[lang], **values)
+    return web.Response(text=page, status=status, content_type="text/html",
+                        headers={"Cache-Control": "private, no-store", "Content-Language": lang,
+                                 "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex"})
+
+
+async def album_page(request: web.Request) -> web.Response:
+    token = request.match_info["token"]
+    album = next((a for a in clip_store.albums.values() if a["token"] == token), None)
+    if album is None:
+        return share_response(request, NOT_FOUND_HTML, status=404)
+    lang = share_language(request)
+    labels = SHARE_STRINGS[lang]
+    clips = [clip_store.clips[cid] for cid in album["clipIds"] if cid in clip_store.clips]
+    cards = []
+    for clip in clips:
+        media = clip_json(request, clip)
+        image = (f'<img src="{esc(media["thumbUrl"])}" loading="lazy" alt="">'
+                 if media["thumbUrl"] else '<div class="placeholder" aria-hidden="true">▶</div>')
+        duration = int(clip.get("duration") or 0)
+        date = time.gmtime(clip["created"])
+        date_text = time.strftime("%d.%m.%Y" if lang == "de" else "%Y-%m-%d", date)
+        cards.append(f'<a class="album-card" href="/c/{esc(clip["id"])}?lang={lang}">'
+                     f'<div class="preview">{image}<span>{duration // 60}:{duration % 60:02d}</span></div>'
+                     f'<strong>{esc(clip.get("name") or "Clip")}</strong>'
+                     f'<small>{esc(clip.get("game") or "Clip")} · {date_text}</small></a>')
+    return share_response(request, ALBUM_HTML, TITLE=esc(album["name"]), COUNT=str(len(cards)),
+                          CARDS="".join(cards) or f'<p class="empty-album">{labels["EMPTY_ALBUM"]}</p>',
+                          SHARE_URL=esc(f"{base_url(request)}/a/{token}"))
 
 
 async def share_page(request: web.Request) -> web.Response:
     cid = request.match_info["cid"]
     clip = clip_store.clips.get(cid)
     if not clip:
-        return web.Response(text=fill(NOT_FOUND_HTML), content_type="text/html", status=404)
+        return share_response(request, NOT_FOUND_HTML, status=404)
     # Count real visits, not the link preview bots of Discord & Co.
     agent = request.headers.get("User-Agent", "").lower()
     if not any(bot in agent for bot in ("bot", "discord", "whatsapp", "telegram", "slack", "facebookexternalhit", "twitter")):
@@ -821,8 +985,8 @@ async def share_page(request: web.Request) -> web.Response:
     if data["thumbUrl"]:
         thumb_tags = (f'<meta property="og:image" content="{esc(data["thumbUrl"])}">'
                       f'<meta name="twitter:image" content="{esc(data["thumbUrl"])}">')
-    page = fill(
-        SHARE_HTML,
+    return share_response(
+        request, SHARE_HTML,
         TITLE=esc(title),
         NAME=esc(clip.get("name") or "Clip"),
         GAME=esc(clip.get("game") or "Clip"),
@@ -839,7 +1003,6 @@ async def share_page(request: web.Request) -> web.Response:
         POSTER=('poster="' + esc(data["thumbUrl"]) + '"') if data["thumbUrl"] else "",
         THUMB_TAGS=thumb_tags,
     )
-    return web.Response(text=page, content_type="text/html")
 
 
 async def web_app(_: web.Request) -> web.Response:
@@ -869,6 +1032,10 @@ def build_app() -> web.Application:
     app.router.add_get("/manifest.json", manifest)
     app.router.add_get("/icon.svg", icon)
     app.router.add_get("/ws", ws_handler)
+    app.router.add_post("/api/albums", api_album_create)
+    app.router.add_patch("/api/albums/{aid}", api_album_change)
+    app.router.add_delete("/api/albums/{aid}", api_album_change)
+    app.router.add_get("/a/{token}", album_page)
     app.router.add_post("/api/clips", api_upload)
     app.router.add_get("/api/clips", api_list)
     app.router.add_post("/api/clips/delete", api_delete_many)
@@ -950,25 +1117,26 @@ search:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width=
 out:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 4h4a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-4M10 17l-5-5 5-5M5 12h12"/></svg>',
 full:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>',
 sel:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="5"/><path d="m8 12 3 3 5-6"/></svg>'};
-const rtf=new Intl.RelativeTimeFormat('de',{numeric:'auto'});
+const de=document.documentElement.lang==='de';
+const rtf=new Intl.RelativeTimeFormat(de?'de':'en',{numeric:'auto'});
 function ago(ts){const s=(ts*1000-Date.now())/1000,a=Math.abs(s);
- if(a<60)return 'gerade eben';if(a<3600)return rtf.format(Math.round(s/60),'minute');if(a<86400)return rtf.format(Math.round(s/3600),'hour');
+ if(a<60)return de?'gerade eben':'just now';if(a<3600)return rtf.format(Math.round(s/60),'minute');if(a<86400)return rtf.format(Math.round(s/3600),'hour');
  if(a<86400*30)return rtf.format(Math.round(s/86400),'day');if(a<86400*365)return rtf.format(Math.round(s/86400/30),'month');return rtf.format(Math.round(s/86400/365),'year')}
 function dur(s){s=Math.round(s||0);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')}
 function bytes(b){if(!b)return '0 B';const u=['B','KB','MB','GB','TB'];let i=Math.min(4,Math.floor(Math.log(b)/Math.log(1024)));return (b/1024**i).toFixed(i>2?1:0).replace('.',',')+' '+u[i]}
 function toast(t){const e=document.getElementById('toast');e.textContent=t;e.classList.add('show');clearTimeout(e._t);e._t=setTimeout(()=>e.classList.remove('show'),2200)}
-async function copy(t){try{await navigator.clipboard.writeText(t)}catch(_){const a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();document.execCommand('copy');a.remove()}toast('Link kopiert – einfach in Discord einfügen')}
+async function copy(t){try{await navigator.clipboard.writeText(t)}catch(_){const a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();document.execCommand('copy');a.remove()}toast(de?'Link kopiert':'Link copied')}
 '''
 
-NOT_FOUND_HTML = r'''<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Clip nicht gefunden</title><link rel="icon" href="/icon.svg"><style>''' + BASE_CSS + r'''
+NOT_FOUND_HTML = r'''<!doctype html><html lang="{{LANG}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{MISSING_TITLE}} · Simplex Clips</title><link rel="icon" href="/icon.svg"><style>''' + BASE_CSS + r'''
 body{min-height:100vh;display:grid;place-items:center;text-align:center;padding:24px;
 background:radial-gradient(800px 500px at 50% -10%,#7c5cff30,transparent),var(--bg)}
 h1{font-size:28px;margin:22px 0 8px;letter-spacing:-.02em}p{color:var(--mute);margin:0 0 24px}
 </style></head><body><div><div class="logo" style="justify-content:center"><i></i><span>Simplex <b>Clips</b></span></div>
-<h1>Dieser Clip ist nicht mehr da</h1><p>Er wurde gelöscht oder der Link ist falsch.</p></div></body></html>'''
+<h1>{{MISSING_TITLE}}</h1><p>{{MISSING_BODY}}</p></div></body></html>'''
 
-SHARE_HTML = r'''<!doctype html><html lang="de"><head><meta charset="utf-8">
+SHARE_HTML = r'''<!doctype html><html lang="{{LANG}}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>{{TITLE}} – Simplex Clips</title>
 <link rel="icon" href="/icon.svg">
@@ -977,7 +1145,7 @@ SHARE_HTML = r'''<!doctype html><html lang="de"><head><meta charset="utf-8">
 <meta property="og:site_name" content="Simplex Clips">
 <meta property="og:type" content="video.other">
 <meta property="og:title" content="{{TITLE}}">
-<meta property="og:description" content="{{GAME}} · {{DURATION}} s · aufgenommen von {{MAC}}">
+<meta property="og:description" content="{{GAME}} · {{DURATION}} s · {{RECORDED_BY}} {{MAC}}">
 <meta property="og:url" content="{{SHARE_URL}}">
 <meta property="og:video" content="{{URL}}">
 <meta property="og:video:url" content="{{URL}}">
@@ -1012,7 +1180,7 @@ footer{margin-top:48px;text-align:center;color:var(--dim);font-size:13px}
 @media(max-width:640px){main{padding:0 0 40px}.stage{border-radius:0;max-height:none}.info{padding:0 16px}.acts{width:100%}.acts .btn{flex:1}footer{padding:0 16px}}
 </style></head><body>
 <nav><a class="logo" href="/"><i></i><span>Simplex <b>Clips</b></span></a>
-<button class="btn" id="copyTop"><span class="i-link"></span>Link kopieren</button></nav>
+<div class="acts" aria-label="{{LANGUAGE}}"><a class="btn" href="?lang=de" lang="de">DE</a><a class="btn" href="?lang=en" lang="en">EN</a></div></nav>
 <main>
 <div class="stage"><video id="v" src="{{URL}}" controls autoplay playsinline preload="auto" {{POSTER}}></video></div>
 <div class="info">
@@ -1021,16 +1189,16 @@ footer{margin-top:48px;text-align:center;color:var(--dim);font-size:13px}
   <div class="row">
    <div class="av">{{INITIAL}}</div><div class="who"><b>{{MAC}}</b><span id="when"></span></div>
    <span class="chip">🎮 {{GAME}}</span>
-   <span class="chip"><span class="i-eye"></span>{{VIEWS}} Aufrufe</span>
+   <span class="chip"><span class="i-eye"></span>{{VIEWS}} {{VIEWS_LABEL}}</span>
    <span class="chip">⏱ {{DURATION_TEXT}}</span>
   </div>
  </div>
  <div class="acts">
-  <button class="btn primary" id="copy"><span class="i-link"></span>Link kopieren</button>
-  <a class="btn" href="{{URL}}?dl=1"><span class="i-dl"></span>Herunterladen</a>
+  <button class="btn primary" id="copy"><span class="i-link"></span>{{COPY}}</button>
+  <a class="btn" href="{{URL}}?dl=1"><span class="i-dl"></span>{{DOWNLOAD}}</a>
  </div>
 </div>
-<footer>Aufgenommen mit Simplex Suite · Instant Replay für den Mac</footer>
+<footer>{{FOOTER}}</footer>
 </main>
 <div class="toast" id="toast"></div>
 <script>''' + ICONS_JS + r'''
@@ -1038,10 +1206,48 @@ document.querySelectorAll('[class^="i-"]').forEach(e=>{e.outerHTML=I[e.className
 document.getElementById('when').textContent=ago({{CREATED}});
 const share=location.href.split('?')[0];
 document.getElementById('copy').onclick=()=>copy(share);
-document.getElementById('copyTop').onclick=()=>copy(share);
 const v=document.getElementById('v');v.volume=.8;
 v.play().catch(()=>{v.muted=true;v.play().catch(()=>{})});
 </script></body></html>'''
+
+ALBUM_HTML = r'''<!doctype html><html lang="{{LANG}}"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{TITLE}} · Simplex Clips</title><link rel="icon" href="/icon.svg">
+<meta property="og:type" content="website"><meta property="og:site_name" content="Simplex Clips">
+<meta property="og:title" content="{{TITLE}}"><meta property="og:description" content="{{ALBUM}} · {{COUNT}} {{CLIPS_LABEL}}">
+<meta property="og:url" content="{{SHARE_URL}}"><meta name="theme-color" content="#07070b">
+<style>''' + BASE_CSS + r'''
+body{min-height:100vh;background:radial-gradient(850px 460px at 28% -5%,#292044,transparent),var(--bg)}
+nav,main{width:min(1200px,100%);margin:auto;padding:0 clamp(16px,4vw,40px)}
+nav{min-height:74px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);gap:12px}
+.actions{display:flex;gap:8px;flex-wrap:wrap}
+header{padding:clamp(30px,7vw,80px) 0 28px;display:flex;align-items:end;justify-content:space-between;gap:18px;flex-wrap:wrap}
+header p{color:#c3b3ff;font-size:14px;font-weight:700;margin:0 0 9px}
+h1{margin:0;font-size:clamp(30px,6vw,64px);line-height:1.05;letter-spacing:-.04em;overflow-wrap:anywhere}
+header small,.album-card small,.empty-album{color:var(--mute)}
+.count{display:block;margin-top:12px}
+.album-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr));gap:20px}
+.album-card{display:block;min-width:0;padding:10px 10px 14px;background:#101019;border:1px solid var(--line);border-radius:16px;transition:background .2s,border-color .2s}
+.album-card:hover,.album-card:focus-visible{background:#191627;border-color:#a18aff}
+.album-card strong,.album-card small{display:block;padding:0 5px;overflow-wrap:anywhere}
+.album-card strong{margin:11px 0 4px}
+.preview{aspect-ratio:16/9;position:relative;overflow:hidden;border-radius:10px;background:#1f1a2e}
+.preview img,.placeholder{width:100%;height:100%;object-fit:cover;display:grid;place-items:center}
+.placeholder{color:#b39bff;font-size:26px}
+.preview span{position:absolute;right:8px;bottom:8px;border-radius:7px;background:#000b;padding:4px 7px;font-size:12px}
+footer{padding:40px 0;color:var(--dim);font-size:13px}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style></head><body>
+<nav><a class="logo" href="/"><i></i><span>Simplex <b>Clips</b></span></a>
+<div class="actions" aria-label="{{LANGUAGE}}"><a class="btn" href="?lang=de" lang="de">DE</a><a class="btn" href="?lang=en" lang="en">EN</a></div></nav>
+<main><header><div><p>{{ALBUM}}</p><h1>{{TITLE}}</h1><small class="count">{{COUNT}} {{CLIPS_LABEL}}</small></div>
+<button class="btn primary" id="copyAlbum">{{COPY}}</button></header>
+<section class="album-grid">{{CARDS}}</section><footer>{{FOOTER}}</footer></main>
+<div class="toast" id="toast" role="status"></div>
+<script>''' + ICONS_JS + r'''
+document.getElementById('copyAlbum').onclick=()=>copy(location.origin+location.pathname);
+</script></body></html>'''
+
 
 WEB_APP_HTML = r'''<!doctype html><html lang="de"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -1076,6 +1282,7 @@ aside h4{font-size:11px;text-transform:uppercase;letter-spacing:.12em;color:var(
 .nav:hover{background:#ffffff08;color:var(--text)}
 .nav.on{background:#7c5cff1f;color:#fff}
 .nav .n{margin-left:auto;font-size:12px;color:var(--dim);font-weight:600}
+.game-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .nav .dot{width:8px;height:8px;border-radius:50%;background:var(--grad);flex:none}
 .stor{margin-top:auto;padding:16px;border-radius:16px;background:var(--card);border:1px solid var(--line)}
 .stor b{font-size:13px}.stor small{display:block;color:var(--mute);font-size:12px;margin-top:8px}
@@ -1094,6 +1301,22 @@ background:linear-gradient(135deg,#15152166,#0d0d1466);border:1px solid var(--li
 .tag:before{content:"";width:7px;height:7px;border-radius:50%;background:var(--a2);box-shadow:0 0 12px var(--a2)}
 .meta{color:var(--mute);font-size:14px;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .hero .acts{display:flex;gap:10px;margin-top:22px;flex-wrap:wrap}
+/* Album and date controls */
+.filters,.album-actions{display:flex;align-items:end;gap:10px;flex-wrap:wrap;margin-bottom:20px}
+.filters label,.album-edit label{display:grid;gap:6px;font-size:12px;font-weight:650;color:var(--mute)}
+.filters .field{width:auto;height:40px;font-size:14px;padding:0 12px;color-scheme:dark}
+.filters .album-filter{flex:1 1 190px;max-width:360px}
+.filters .album-filter select{width:100%}
+.album-actions[hidden],.album-edit label[hidden],dialog:not([open]){display:none}
+.album-edit{width:min(440px,calc(100% - 28px));color:var(--text);color-scheme:dark;background:#14141f;border:1px solid var(--line2);border-radius:20px;padding:24px}
+.album-edit::backdrop{background:#000b;backdrop-filter:blur(4px)}
+.album-edit h2{margin:0 0 18px;font-size:20px}
+.album-edit .row{display:flex;gap:8px;justify-content:flex-end;margin-top:18px}
+.album-edit select.field{width:100%}
+#selbar{max-width:calc(100vw - 18px);flex-wrap:wrap;justify-content:center}
+#load-status{color:#ffb9aa;font-size:14px}
+.card[role="button"]:focus-visible,.btn:focus-visible{outline:2px solid #bca8ff;outline-offset:3px}
+@media(max-width:640px){.filters{gap:8px}.filters .album-filter{max-width:none}.filters input[type=date]{width:134px}.album-actions{align-items:stretch}}
 /* toolbar + grid */
 .tb{display:flex;align-items:center;gap:12px;margin-bottom:16px;flex-wrap:wrap}
 .tb h3{font-size:22px;margin:0;letter-spacing:-.02em}.tb .cnt{color:var(--dim);font-weight:600}
@@ -1195,6 +1418,20 @@ padding:10px 10px 10px 20px;border-radius:18px;background:#181826f0;border:1px s
   </aside>
   <main id="main">
    <div class="chips" id="chips"></div>
+   <div class="filters">
+    <label class="album-filter">Album<select class="field" id="albums"><option value="">Alle Clips</option></select></label>
+    <button class="btn" id="albumNew">Neues Album</button>
+    <label>Von<input class="field" id="dateFrom" type="date"></label>
+    <label>Bis<input class="field" id="dateTo" type="date"></label>
+    <button class="btn" id="datesClear" hidden>Datum zurücksetzen</button>
+   </div>
+   <div class="album-actions" id="albumActions" hidden>
+    <button class="btn primary" id="albumShare">Album teilen</button>
+    <button class="btn" id="albumRename">Umbenennen</button>
+    <button class="btn" id="albumRevoke" hidden>Freigabe beenden</button>
+    <button class="btn danger" id="albumDelete">Album löschen</button>
+   </div>
+   <p id="load-status" role="status" hidden></p>
    <div id="hero"></div>
    <div class="tb"><h3 id="ttl">Alle Clips</h3><span class="cnt" id="cnt"></span><span class="sp"></span>
     <select class="field" id="sort"><option value="new">Neueste zuerst</option><option value="old">Älteste zuerst</option><option value="views">Meiste Aufrufe</option><option value="long">Längste</option><option value="big">Größte</option></select>
@@ -1203,7 +1440,7 @@ padding:10px 10px 10px 20px;border-radius:18px;background:#181826f0;border:1px s
    <div id="list"></div>
   </main>
  </div>
- <div id="selbar"><span id="seln">0 ausgewählt</span><button class="btn" id="selall">Alle</button><button class="btn danger" id="seldel"><span class="i-trash"></span>Löschen</button><button class="btn ic" id="selx"><span class="i-x"></span></button></div>
+ <div id="selbar" inert><span id="seln">0 ausgewählt</span><button class="btn" id="selall">Alle</button><button class="btn" id="selalbum">Zum Album</button><button class="btn" id="selremove" hidden>Aus Album entfernen</button><button class="btn danger" id="seldel"><span class="i-trash"></span>Löschen</button><button class="btn ic" id="selx"><span class="i-x"></span></button></div>
 </section>
 
 <div id="th"><div class="tw">
@@ -1218,7 +1455,7 @@ padding:10px 10px 10px 20px;border-radius:18px;background:#181826f0;border:1px s
    <a class="btn" id="tdl"><span class="i-dl"></span>Download</a>
    <a class="btn" id="topen" target="_blank" rel="noopener"><span class="i-ext"></span>Seite öffnen</a>
    <button class="btn" id="tfull"><span class="i-full"></span>Vollbild</button>
-   <button class="btn danger" id="tdel"><span class="i-trash"></span>Löschen</button>
+   <button class="btn" id="tAlbum">Zum Album</button><button class="btn" id="tRemove" hidden>Aus Album entfernen</button><button class="btn danger" id="tdel"><span class="i-trash"></span>Löschen</button>
   </div>
   <div class="kv" id="tkv"></div>
   <div class="hint">Tastatur: ← → wechseln · F Vollbild · Entf löschen · Esc schließen.<br>Gelöschte Clips verschwinden automatisch auch vom Mac und vom iPhone.</div>
@@ -1228,14 +1465,22 @@ padding:10px 10px 10px 20px;border-radius:18px;background:#181826f0;border:1px s
 <div id="drop"><div>Videos hier ablegen zum Hochladen</div></div>
 <div id="ups"></div>
 <div class="modal" id="modal"><div class="box"><h3 id="mt"></h3><p id="mp"></p><div class="row"><button class="btn" id="mno">Abbrechen</button><button class="btn danger" id="myes">Löschen</button></div></div></div>
-<div class="toast" id="toast"></div>
+<dialog class="album-edit" id="albumDialog" aria-labelledby="albumDialogTitle">
+ <form method="dialog">
+  <h2 id="albumDialogTitle"></h2>
+  <label id="albumNameLabel">Albumname<input class="field" id="albumName" maxlength="120"></label>
+  <label id="albumChoiceLabel">Album<select class="field" id="albumChoice"></select></label>
+  <div class="row"><button class="btn" value="cancel">Abbrechen</button><button class="btn primary" value="save">Speichern</button></div>
+ </form>
+</dialog>
+<div class="toast" id="toast" role="status"></div>
 
 <script>''' + ICONS_JS + r'''
 const $=s=>document.querySelector(s);
 function icons(root){root.querySelectorAll('[class^="i-"]').forEach(e=>{e.outerHTML=I[e.className.slice(2)]})}
 icons(document);
-let KEY=localStorage.getItem('simplex.key')||'';
-const S={clips:[],storage:{},game:'Alle',q:'',sort:localStorage.getItem('simplex.sort')||'new',sel:new Set(),selm:false,vis:[],cur:-1};
+let KEY=localStorage.getItem('simplex.key')||'', poll, loadVersion=0;
+const S={clips:[],storage:{},game:null,q:'',albums:[],album:'',from:'',to:'',active:'',sort:localStorage.getItem('simplex.sort')||'new',sel:new Set(),selm:false,vis:[],cur:-1};
 $('#sort').value=S.sort;
 
 async function api(path,opt={}){
@@ -1245,30 +1490,65 @@ async function api(path,opt={}){
  return r;
 }
 function showLogin(){$('#app').hidden=true;$('#login').hidden=false;setTimeout(()=>$('#pw').focus(),50)}
-function logout(){KEY='';localStorage.removeItem('simplex.key');if(window.ES)ES.close();showLogin()}
+function logout(){KEY='';localStorage.removeItem('simplex.key');if(window.ES)window.ES.close();clearInterval(poll);loadVersion++;if(S.active)closeT();S.clips=[];S.albums=[];S.album='';S.sel.clear();S.selm=false;selbar();showLogin()}
 $('#logout').onclick=logout;
 $('#lf').onsubmit=async e=>{e.preventDefault();$('#lerr').textContent='';KEY=$('#pw').value.trim();
  const r=await fetch('/api/storage',{headers:{'Authorization':'Bearer '+KEY}});
  if(r.ok){localStorage.setItem('simplex.key',KEY);start()}else{$('#lerr').textContent='Falsches Passwort';KEY=''}};
 
 async function load(){
- try{const r=await api('/api/clips');const j=await r.json();S.clips=j.clips||[];S.storage=j.storage||{};
-  const ids=new Set(S.clips.map(c=>c.id));S.sel.forEach(id=>{if(!ids.has(id))S.sel.delete(id)});render()}catch(e){}
+ const version=++loadVersion;
+ try{
+  const r=await api('/api/clips');if(!r.ok)throw new Error(r.status);
+  const j=await r.json();if(version!==loadVersion)return;
+  S.clips=j.clips||[];S.storage=j.storage||{};S.albums=j.albums||[];
+  if(!S.albums.some(a=>a.id===S.album))S.album='';
+  const ids=new Set(S.clips.map(c=>c.id));
+  S.sel.forEach(id=>{if(!ids.has(id))S.sel.delete(id)});
+  $('#load-status').hidden=true;
+  render();
+ }catch(e){
+  if(version!==loadVersion)return;
+  $('#load-status').textContent='Clips konnten nicht aktualisiert werden. Der Server wird erneut abgefragt.';
+  $('#load-status').hidden=false;
+  render();
+ }
 }
 function start(){
  $('#login').hidden=true;$('#app').hidden=false;
  $('#list').innerHTML='<div class="grid">'+'<div class="skel"></div>'.repeat(8)+'</div>';
  load();
- if(window.EventSource){window.ES=new EventSource('/api/events?key='+encodeURIComponent(KEY));
-  let t;ES.onmessage=ev=>{clearTimeout(t);t=setTimeout(()=>{load();try{const m=JSON.parse(ev.data);
-   if(m.event==='deleted'&&S.cur>=0&&m.ids.includes(S.vis[S.cur]?.id))closeT()}catch(_){}} ,250)}}
- setInterval(load,60000);
+ if(window.ES)window.ES.close();
+ if(window.EventSource){
+  window.ES=new EventSource('/api/events?key='+encodeURIComponent(KEY));
+  let timer;window.ES.onmessage=()=>{clearTimeout(timer);timer=setTimeout(()=>{if(KEY)load()},250)};
+ }
+ clearInterval(poll);
+ poll=setInterval(load,60000);
 }
 
-function games(){const m={};S.clips.forEach(c=>{const g=c.game||'Ohne Spiel';m[g]=(m[g]||0)+1});return Object.entries(m).sort((a,b)=>b[1]-a[1])}
+function games(){
+ const counts=new Map();
+ for(const clip of S.clips){
+  const game=clip.game||'Ohne Spiel';
+  counts.set(game,(counts.get(game)||0)+1);
+ }
+ return [...counts].sort((a,b)=>b[1]-a[1]);
+}
+function album(){return S.albums.find(a=>a.id===S.album)}
+function dateKey(ts){
+ const d=new Date(ts*1000), two=n=>String(n).padStart(2,'0');
+ return [d.getFullYear(),two(d.getMonth()+1),two(d.getDate())].join('-');
+}
 function visible(){
- const q=S.q.toLowerCase();
- let v=S.clips.filter(c=>(S.game==='Alle'||(c.game||'Ohne Spiel')===S.game)&&(!q||[c.name,c.game,c.mac].join(' ').toLowerCase().includes(q)));
+ const words=S.q.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
+ const selected=album(), members=selected?new Set(selected.clipIds):null;
+ const v=S.clips.filter(c=>{
+  const date=dateKey(c.created);
+  const haystack=[c.name,c.game,c.mac,date,new Date(c.created*1000).toLocaleDateString('de-DE')].join(' ').toLocaleLowerCase();
+  return (!members||members.has(c.id))&&(S.game===null||(c.game||'Ohne Spiel')===S.game)
+   &&(!S.from||date>=S.from)&&(!S.to||date<=S.to)&&words.every(word=>haystack.includes(word));
+ });
  const f={new:(a,b)=>b.created-a.created,old:(a,b)=>a.created-b.created,views:(a,b)=>(b.views||0)-(a.views||0),long:(a,b)=>b.duration-a.duration,big:(a,b)=>b.size-a.size}[S.sort];
  return v.sort(f);
 }
@@ -1280,54 +1560,146 @@ function thumb(c){return c.thumbUrl?`<img loading="lazy" decoding="async" data-l
 
 function render(){
  const gs=games(),all=S.clips.length;
- $('#side').innerHTML=`<button class="nav ${S.game==='Alle'?'on':''}" data-g="Alle"><span class="dot"></span>Alle Clips<span class="n">${all}</span></button>`+
-  gs.map(([g,n])=>`<button class="nav ${S.game===g?'on':''}" data-g="${esc(g)}">🎮 <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(g)}</span><span class="n">${n}</span></button>`).join('');
- $('#chips').innerHTML=[['Alle',all],...gs].map(([g,n])=>`<button class="chip ${S.game===g?'on':''}" data-g="${esc(g)}">${esc(g)} · ${n}</button>`).join('');
- document.querySelectorAll('[data-g]').forEach(b=>b.onclick=()=>{S.game=b.dataset.g;render();scrollTo({top:0,behavior:'smooth'})});
+ const current=album();
+ if(S.game!==null&&!gs.some(([g])=>g===S.game))S.game=null;
+ const options=[['Alle',all],...gs];
+ $('#side').innerHTML=options.map(([g,n],i)=>'<button class="nav '+((i===0?S.game===null:S.game===g)?'on':'')+'" data-g="'+i+'"><span class="dot"></span><span class="game-name">'+esc(i===0?'Alle Clips':g)+'</span><span class="n">'+n+'</span></button>').join('');
+ $('#chips').innerHTML=options.map(([g,n],i)=>'<button class="chip '+((i===0?S.game===null:S.game===g)?'on':'')+'" data-g="'+i+'">'+esc(g)+' · '+n+'</button>').join('');
+ document.querySelectorAll('[data-g]').forEach(b=>b.onclick=()=>{S.game=+b.dataset.g===0?null:options[+b.dataset.g][0];resetSelection();render()});
+ $('#albums').replaceChildren(new Option('Alle Clips',''),...S.albums.map(a=>new Option(a.name,a.id)));
+ $('#albums').value=S.album;
+ $('#albumActions').hidden=!current;
+ $('#albumShare').textContent=current?.shareUrl?'Albumlink kopieren':'Album teilen';
+ $('#albumRevoke').hidden=!current?.shareUrl;
+ $('#datesClear').hidden=!S.from&&!S.to;
  const st=S.storage,pct=st.limit?Math.min(100,st.used/st.limit*100):0;
  $('#sbar').style.width=Math.max(2,pct)+'%';$('#stxt').textContent=`${bytes(st.used)} von ${bytes(st.limit)} · ${st.count||0} Clips`;
  S.vis=visible();
- $('#ttl').textContent=S.game==='Alle'?'Alle Clips':S.game;$('#cnt').textContent=S.vis.length+' Clips · '+bytes(S.vis.reduce((a,c)=>a+c.size,0));
+ $('#ttl').textContent=current?.name||(S.game??'Alle Clips');$('#cnt').textContent=S.vis.length+' Clips · '+bytes(S.vis.reduce((a,c)=>a+c.size,0));
  // hero: newest clip
- const h=!S.q&&S.sort==='new'&&S.vis[0];
+ if(S.active){
+  S.cur=S.vis.findIndex(c=>c.id===S.active);
+  if(S.cur<0)closeT();
+  else{$('#tprev').disabled=S.cur===0;$('#tnext').disabled=S.cur===S.vis.length-1;}
+ }
+ selbar();
+ const h=!S.selm&&!S.q&&!S.album&&!S.from&&!S.to&&S.sort==='new'&&S.vis[0];
  if(h){$('#hero').innerHTML=`<div class="hero" style="--bgimg:url('${esc(h.thumbUrl||'')}')"><div class="th">${thumb(h)}<div class="pl" style="opacity:1;transform:none">${I.play}</div><span class="badge">${dur(h.duration)}</span></div>
   <div><span class="tag">Neuester Clip</span><h2>${esc(h.name)}</h2><div class="meta"><span>🎮 ${esc(h.game||'Clip')}</span>·<span>${ago(h.created)}</span>·<span>${h.views||0} Aufrufe</span></div>
   <div class="acts"><button class="btn primary" data-a="play">${I.play}Abspielen</button><button class="btn" data-a="copy">${I.link}Link kopieren</button></div></div></div>`;
   const he=$('#hero .hero');he.onclick=e=>{const a=e.target.closest('[data-a]');if(a&&a.dataset.a==='copy'){e.stopPropagation();copy(h.shareUrl);return}openT(0)}}
  else $('#hero').innerHTML='';
  const list=$('#list');
- if(!S.vis.length){list.innerHTML=`<div class="empty"><div class="big">${I.play}</div><h3>${all?'Keine Treffer':'Noch keine Clips'}</h3><p>${all?'Versuch einen anderen Suchbegriff.':'Speichere am Mac einen Clip – er landet automatisch hier. Oder zieh ein Video in dieses Fenster.'}</p></div>`;return}
+ if(!S.vis.length){list.innerHTML=`<div class="empty"><div class="big">${I.play}</div><h3>${current&&!current.clipIds.length?'Leeres Album':all?'Keine Treffer':'Noch keine Clips'}</h3><p>${current&&!current.clipIds.length?'Wähle Clips in der Bibliothek und füge sie diesem Album hinzu.':all?'Ändere den Suchbegriff oder die Filter.':'Speichere am Mac einen Clip – er landet automatisch hier. Oder zieh ein Video in dieses Fenster.'}</p></div>`;return}
  let html='',last='',open=false;const byDay=S.sort==='new'||S.sort==='old';
  S.vis.forEach((c,i)=>{if(h&&i===0)return;const d=byDay?dayLabel(c.created):'';
   if(d!==last||!open){if(open)html+='</div>';if(d)html+=`<div class="day">${d}</div>`;html+='<div class="grid">';open=true;last=d}
-  html+=`<div class="card ${S.sel.has(c.id)?'sel':''}" tabindex="0" data-i="${i}"><div class="th">${thumb(c)}<div class="pl">${I.play}</div><span class="badge">${dur(c.duration)}</span><span class="ck">${I.check}</span></div>
+  html+=`<div class="card ${S.sel.has(c.id)?'sel':''}" tabindex="0" role="button" data-i="${i}"><div class="th">${thumb(c)}<div class="pl">${I.play}</div><span class="badge">${dur(c.duration)}</span><span class="ck">${I.check}</span></div>
   <div class="ci"><div style="min-width:0"><div class="t">${esc(c.name)}</div><div class="m">${esc(c.game||'Clip')} · ${ago(c.created)} · ${c.views||0} Aufrufe</div></div></div></div>`});
  if(open)html+='</div>';
  list.innerHTML=html;list.classList.toggle('selm',S.selm);
  list.querySelectorAll('.card').forEach(el=>{const i=+el.dataset.i,c=S.vis[i];
   el.onclick=()=>{if(S.selm){S.sel.has(c.id)?S.sel.delete(c.id):S.sel.add(c.id);el.classList.toggle('sel');selbar()}else openT(i)};
-  el.onkeydown=e=>{if(e.key==='Enter')el.click()};
+  el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();el.click()}};
   let t;el.onmouseenter=()=>{if(matchMedia('(hover:none)').matches)return;t=setTimeout(()=>{const v=document.createElement('video');v.muted=true;v.loop=true;v.playsInline=true;v.src=c.url+'#t=0.1';
    v.oncanplay=()=>el.classList.add('vid');el.querySelector('.th').appendChild(v);v.play().catch(()=>{})},280)};
   el.onmouseleave=()=>{clearTimeout(t);el.classList.remove('vid');el.querySelectorAll('video').forEach(v=>{v.pause();v.removeAttribute('src');v.load();v.remove()})}});
 }
-$('#q').oninput=e=>{S.q=e.target.value;render()};
+$('#q').oninput=e=>{S.q=e.target.value;resetSelection();render()};
+$('#albums').onchange=e=>{S.album=e.target.value;S.game=null;resetSelection();render()};
+for(const [id,key] of [['dateFrom','from'],['dateTo','to']]){
+ $('#'+id).onchange=e=>{S[key]=e.target.value;resetSelection();render()};
+}
+$('#datesClear').onclick=()=>{S.from=S.to=$('#dateFrom').value=$('#dateTo').value='';resetSelection();render()};
 $('#sort').onchange=e=>{S.sort=e.target.value;localStorage.setItem('simplex.sort',S.sort);render()};
 
+/* albums */
+function albumDialog(title, name){
+ const dialog=$('#albumDialog'), forName=name!==undefined;
+ $('#albumDialogTitle').textContent=title;
+ $('#albumNameLabel').hidden=!forName;
+ $('#albumName').required=forName;$('#albumName').value=name||'';
+ $('#albumChoiceLabel').hidden=forName;
+ $('#albumChoice').replaceChildren(...S.albums.map(a=>new Option(a.name,a.id)));
+ dialog.returnValue='cancel';dialog.showModal();
+ (forName?$('#albumName'):$('#albumChoice')).focus();
+ return new Promise(resolve=>dialog.addEventListener('close',()=>resolve(dialog.returnValue==='save'?
+  (forName?$('#albumName').value.trim():$('#albumChoice').value):null),{once:true}));
+}
+async function changeAlbum(method,id,body){
+ const path='/api/albums'+(id?'/'+encodeURIComponent(id):'');
+ try{
+  const r=await api(path,{method,headers:{'Content-Type':'application/json'},body:body&&JSON.stringify(body)});
+  if(!r.ok){const error=await r.json().catch(()=>({}));throw new Error(error.error||'Album konnte nicht gespeichert werden. Relay aktualisieren und erneut versuchen.')}
+  if(r.status===204)return true;
+  return await r.json();
+ }catch(e){if(KEY)toast(e.message);return null}
+}
+async function newAlbum(ids=[]){
+ const name=await albumDialog('Neues Album','');
+ if(!name)return null;
+ const result=await changeAlbum('POST',null,{name,add:ids});
+ if(result)await load();
+ return result;
+}
+$('#albumNew').onclick=async()=>{const result=await newAlbum();if(result){S.album=result.id;S.game=null;resetSelection();render()}};
+$('#albumRename').onclick=async()=>{
+ const a=album();if(!a)return;
+ const name=await albumDialog('Album umbenennen',a.name);
+ if(name&&await changeAlbum('PATCH',a.id,{name}))await load();
+};
+$('#albumShare').onclick=async()=>{
+ const a=album();if(!a)return;
+ if(a.shareUrl){await copy(a.shareUrl);return;}
+ if(!await ask('Album teilen?','Alle Personen mit dem Link können die Clips in diesem Album ansehen.','Freigeben'))return;
+ const result=await changeAlbum('PATCH',a.id,{shared:true});
+ if(result){await load();await copy(result.shareUrl)}
+};
+$('#albumRevoke').onclick=async()=>{
+ const a=album();
+ if(a&&await ask('Freigabe beenden?','Der Albumlink wird deaktiviert. Einzelne Clip-Links bleiben verfügbar.','Freigabe beenden')
+     &&await changeAlbum('PATCH',a.id,{shared:false}))await load();
+};
+$('#albumDelete').onclick=async()=>{
+ const a=album();
+ if(a&&await ask('Album löschen?','Die Clips bleiben in der Bibliothek und in anderen Alben.')
+     &&await changeAlbum('DELETE',a.id)){S.album='';resetSelection();await load()}
+};
+async function addClips(ids){
+ if(!ids.length)return;
+ if(!S.albums.length){
+  if(await newAlbum(ids)){resetSelection();render();toast('Zum Album hinzugefügt')}
+  return;
+ }
+ const id=await albumDialog('Clips zu Album hinzufügen');
+ if(id&&await changeAlbum('PATCH',id,{add:ids})){resetSelection();await load();toast('Zum Album hinzugefügt')}
+}
+async function removeClips(ids){
+ const a=album();
+ if(a&&ids.length&&await changeAlbum('PATCH',a.id,{remove:ids})){
+  resetSelection();await load();toast('Aus Album entfernt');
+ }
+}
+$('#selalbum').onclick=()=>addClips([...S.sel]);
+$('#selremove').onclick=()=>removeClips([...S.sel]);
+$('#tAlbum').onclick=()=>addClips(S.active?[S.active]:[]);
+$('#tRemove').onclick=()=>removeClips(S.active?[S.active]:[]);
+
 /* selection */
-function selbar(){$('#seln').textContent=S.sel.size+' ausgewählt';$('#selbar').classList.toggle('show',S.selm)}
+function resetSelection(){S.sel.clear();S.selm=false;selbar()}
+function selbar(){$('#selremove').hidden=!album();$('#tRemove').hidden=!album();$('#seln').textContent=S.sel.size+' ausgewählt';$('#selbar').classList.toggle('show',S.selm);$('#selbar').inert=!S.selm;$('#selalbum').disabled=$('#selremove').disabled=$('#seldel').disabled=!S.sel.size}
 $('#selb').onclick=()=>{S.selm=!S.selm;S.sel.clear();render();selbar()};
 $('#selx').onclick=()=>{S.selm=false;S.sel.clear();render();selbar()};
 $('#selall').onclick=()=>{S.vis.forEach(c=>S.sel.add(c.id));render();selbar()};
 $('#seldel').onclick=async()=>{if(!S.sel.size)return;if(!await ask(`${S.sel.size} Clips löschen?`,'Sie werden vom Server, vom Mac und vom iPhone entfernt. Links funktionieren danach nicht mehr.'))return;
- const ids=[...S.sel];await api('/api/clips/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids})});
- S.clips=S.clips.filter(c=>!ids.includes(c.id));S.sel.clear();S.selm=false;selbar();render();toast(ids.length+' Clips gelöscht');load()};
+ const ids=[...S.sel];const r=await api('/api/clips/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids})});
+ if(!r.ok){toast('Löschen fehlgeschlagen');return}const result=await r.json();resetSelection();await load();toast(result.deleted.length+' Clips gelöscht')};
 
-function ask(t,p){return new Promise(res=>{$('#mt').textContent=t;$('#mp').textContent=p;$('#modal').classList.add('show');
+function ask(t,p,action='Löschen'){return new Promise(res=>{$('#myes').textContent=action;$('#mt').textContent=t;$('#mp').textContent=p;$('#modal').classList.add('show');
  const done=v=>{$('#modal').classList.remove('show');res(v)};$('#myes').onclick=()=>done(true);$('#mno').onclick=()=>done(false);$('#myes').focus()})}
 
 /* theater */
-function openT(i){S.cur=i;const c=S.vis[i];if(!c)return;const v=$('#tvid');
+function openT(i){const c=S.vis[i];if(!c)return;S.cur=i;S.active=c.id;const v=$('#tvid');
  v.poster=c.thumbUrl||'';v.src=c.url;v.play().catch(()=>{});
  $('#tgame').textContent=c.game||'Clip';$('#tname').textContent=c.name;
  $('#tmeta').innerHTML=`<span>${ago(c.created)}</span>·<span>${I.eye.replace('<svg','<svg style="width:15px;height:15px;vertical-align:-3px"')} ${c.views||0}</span>`;
@@ -1336,18 +1708,17 @@ function openT(i){S.cur=i;const c=S.vis[i];if(!c)return;const v=$('#tvid');
  $('#tprev').disabled=i<=0;$('#tnext').disabled=i>=S.vis.length-1;
  if(!$('#th').classList.contains('show')){$('#th').classList.add('show');document.body.style.overflow='hidden';history.pushState({t:1},'')}
 }
-function closeT(fromPop){const v=$('#tvid');v.pause();v.removeAttribute('src');v.load();$('#th').classList.remove('show');document.body.style.overflow='';S.cur=-1;if(!fromPop&&history.state&&history.state.t)history.back()}
+function closeT(fromPop){const v=$('#tvid');v.pause();v.removeAttribute('src');v.load();$('#th').classList.remove('show');document.body.style.overflow='';S.cur=-1;S.active='';if(!fromPop&&history.state&&history.state.t)history.back()}
 window.onpopstate=()=>{if($('#th').classList.contains('show'))closeT(true)};
 $('#tclose').onclick=()=>closeT();$('#tprev').onclick=()=>openT(S.cur-1);$('#tnext').onclick=()=>openT(S.cur+1);
 $('#tcopy').onclick=()=>copy($('#tlink').value);
 $('#tfull').onclick=()=>{const v=$('#tvid');(v.requestFullscreen||v.webkitEnterFullscreen||v.webkitRequestFullscreen).call(v)};
 $('#tdel').onclick=async()=>{const c=S.vis[S.cur];if(!c)return;if(!await ask('Clip löschen?',`„${c.name}“ wird vom Server, vom Mac und vom iPhone entfernt.`))return;
- await api('/api/clips/'+c.id,{method:'DELETE'});S.clips=S.clips.filter(x=>x.id!==c.id);const i=S.cur;render();toast('Clip gelöscht');
- if(S.vis.length)openT(Math.min(i,S.vis.length-1));else closeT()};
+ const r=await api('/api/clips/'+c.id,{method:'DELETE'});if(!r.ok){toast('Löschen fehlgeschlagen');return}S.clips=S.clips.filter(x=>x.id!==c.id);S.active='';render();toast('Clip gelöscht');closeT()};
 const tn=$('#tname');tn.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();tn.blur()}e.stopPropagation()};
 tn.onblur=async()=>{const c=S.vis[S.cur];const n=tn.textContent.trim();if(!c||!n||n===c.name)return;c.name=n;
  await api('/api/clips/'+c.id,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:n})});toast('Umbenannt');render()};
-document.addEventListener('keydown',e=>{if(!$('#th').classList.contains('show')||e.target.isContentEditable||e.target.tagName==='INPUT')return;
+document.addEventListener('keydown',e=>{if($('#modal').classList.contains('show')||$('#albumDialog').open||!$('#th').classList.contains('show')||e.target.isContentEditable||e.target.tagName==='INPUT')return;
  if(e.key==='Escape')closeT();else if(e.key==='ArrowLeft'&&S.cur>0)openT(S.cur-1);else if(e.key==='ArrowRight'&&S.cur<S.vis.length-1)openT(S.cur+1);
  else if(e.key==='f'||e.key==='F')$('#tfull').click();else if(e.key==='Delete'||e.key==='Backspace')$('#tdel').click()});
 let sx=0;$('.tv').addEventListener('touchstart',e=>{sx=e.touches[0].clientX},{passive:true});

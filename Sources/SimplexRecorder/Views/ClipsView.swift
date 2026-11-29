@@ -36,7 +36,11 @@ struct ClipsView: View {
     @EnvironmentObject private var settings: AppSettings
     @ObservedObject private var uploader = ClipUploader.shared
     @State private var search = ""
-    @State private var gameFilter = "Alle"
+    @State private var gameFilter: String?
+    @State private var dateFilter: ClipDateFilter = .any
+    @State private var date = Date()
+    @State private var albumsOpen = false
+    @State private var albumClips = Set<String>()
     @State private var scope: ClipScope = .all
     @State private var sort: ClipSort = .newest
     @State private var pendingDelete: Clip?
@@ -50,9 +54,9 @@ struct ClipsView: View {
 
     private var filtered: [Clip] {
         let result = library.clips.filter { clip in
-            guard gameFilter == "Alle" || clip.game == gameFilter else { return false }
-            guard search.isEmpty || clip.name.localizedCaseInsensitiveContains(search)
-                    || clip.game.localizedCaseInsensitiveContains(search) else { return false }
+            guard gameFilter == nil || clip.game == gameFilter else { return false }
+            guard dateFilter.includes(clip.date, day: date),
+                  ClipDateFilter.matches(search, date: clip.date, fields: [clip.name, clip.game]) else { return false }
             switch scope {
             case .all: return true
             case .cloud: return uploader.record(for: clip.url) != nil
@@ -109,7 +113,8 @@ struct ClipsView: View {
                                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 230, maximum: 420), spacing: 18)],
                                           alignment: .leading, spacing: 20) {
                                     ForEach(section.clips) { clip in
-                                        ClipCard(clip: clip, onDelete: { pendingDelete = clip })
+                                        ClipCard(clip: clip, onDelete: { pendingDelete = clip },
+                                                 onAlbum: { manageAlbums(for: clip) })
                                     }
                                 }
                                 .padding(.horizontal, 20)
@@ -136,6 +141,9 @@ struct ClipsView: View {
             AppState.shared.refreshLibrary()
             Task { await uploader.sync() }
         }
+        .sheet(isPresented: $albumsOpen) {
+            AlbumLibraryView(servers: albumServers, preselectedClips: albumClips)
+        }
         .confirmationDialog("Clip überall löschen?", isPresented: Binding(
             get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }), titleVisibility: .visible) {
             if let clip = pendingDelete {
@@ -149,6 +157,22 @@ struct ClipsView: View {
         }
     }
 
+    private var albumServers: [AlbumServer] {
+        let config = RemoteConfig.shared
+        guard config.isConfigured, let url = config.httpBaseURL else { return [] }
+        return [AlbumServer(id: url.absoluteString, title: url.host ?? url.absoluteString,
+                            api: AlbumAPI(base: url, password: config.serverPassword))]
+    }
+
+    private func manageAlbums(for clip: Clip? = nil) {
+        albumClips = []
+        if let clip, let record = uploader.record(for: clip.url),
+           record.server == albumServers.first?.id {
+            albumClips = [record.id]
+        }
+        albumsOpen = true
+    }
+
     // MARK: Header
 
     private var header: some View {
@@ -160,7 +184,7 @@ struct ClipsView: View {
                 Spacer()
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("Suchen", text: $search).textFieldStyle(.plain).frame(width: 170)
+                    TextField("Titel, Spiel oder Datum", text: $search).textFieldStyle(.plain).frame(width: 185)
                     if !search.isEmpty {
                         Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }
                             .buttonStyle(.plain).foregroundStyle(.secondary)
@@ -178,17 +202,26 @@ struct ClipsView: View {
                 }
                 .menuStyle(.borderlessButton).fixedSize()
                 .help("Sortierung")
+                Button { manageAlbums() } label: { Label("Alben", systemImage: "folder.badge.plus") }
+                    .buttonStyle(.bordered)
                 Button { AppState.shared.openClipFolder() } label: { Image(systemName: "folder") }
                     .buttonStyle(.borderless).help("Clip-Ordner öffnen")
             }
             HStack(spacing: 10) {
+                Picker("Zeitraum", selection: $dateFilter) {
+                    ForEach(ClipDateFilter.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .labelsHidden().fixedSize()
+                if dateFilter == .day {
+                    DatePicker("Aufnahmedatum", selection: $date, displayedComponents: .date).labelsHidden()
+                }
                 Picker("", selection: $scope) {
                     ForEach(ClipScope.allCases) { Text($0.rawValue).tag($0) }
                 }
                 .pickerStyle(.segmented).labelsHidden().fixedSize()
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        chip("Alle", count: library.clips.count)
+                        chip(nil, count: library.clips.count)
                         ForEach(games) { chip($0.name, count: $0.count) }
                     }
                 }
@@ -197,13 +230,13 @@ struct ClipsView: View {
         .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 12)
     }
 
-    private func chip(_ name: String, count: Int) -> some View {
+    private func chip(_ name: String?, count: Int) -> some View {
         let on = gameFilter == name
         return Button {
             withAnimation(.snappy(duration: 0.2)) { gameFilter = name }
         } label: {
             HStack(spacing: 5) {
-                Text(name).lineLimit(1)
+                Text(name ?? "Alle").lineLimit(1)
                 Text("\(count)").foregroundStyle(on ? Color.white.opacity(0.75) : Color.secondary)
             }
             .font(.system(size: 12, weight: .semibold))
@@ -290,6 +323,7 @@ extension LinearGradient {
 struct ClipCard: View {
     let clip: Clip
     var onDelete: () -> Void = {}
+    var onAlbum: (() -> Void)?
     @ObservedObject private var uploader = ClipUploader.shared
     @State private var thumbnail: NSImage?
     @State private var duration: Double?
@@ -445,6 +479,9 @@ struct ClipCard: View {
         Button("Abspielen & schneiden") { ClipEditor.shared.open(clip.url, game: clip.game) }
         if uploader.isAvailable {
             if let link = uploader.link(for: clip.url) {
+                if let onAlbum {
+                    Button("Zu Album hinzufügen", systemImage: "folder.badge.plus", action: onAlbum)
+                }
                 Button("Link kopieren") { uploader.copyLink(for: clip.url) }
                 if let url = URL(string: link) {
                     Button("Im Browser öffnen") { NSWorkspace.shared.open(url) }

@@ -38,7 +38,6 @@ struct DeckScriptWidgetView: View {
                     guard !Task.isCancelled else { return }
                     output = current
                     problem = nil
-                    deck.recordScriptResult(current, definition: definition, for: id)
                 } catch {
                     guard !Task.isCancelled else { return }
                     problem = error.localizedDescription

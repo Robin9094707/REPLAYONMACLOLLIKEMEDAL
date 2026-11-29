@@ -140,7 +140,6 @@ final class RemoteAgent: ObservableObject {
         sendLock.unlock()
         attachedClients = 0
         watchingClients = 0
-        DeckController.shared.connectionReset()
         stopStreaming()
         updateClipboardWatch()
     }
@@ -148,7 +147,6 @@ final class RemoteAgent: ObservableObject {
     private func scheduleReconnect(reason: String) {
         guard config.enabled else { return }
         state = .error(reason)
-        DeckController.shared.connectionReset()
         task = nil
         stopStreaming()
         let delay = reconnectDelay
@@ -276,6 +274,7 @@ final class RemoteAgent: ObservableObject {
             if let s = msg["s"] as? String {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(s, forType: .string)
+                ClipboardHistory.shared.ignoreCurrentPasteboard()
                 lastClipboardCount = NSPasteboard.general.changeCount
             }
         case "action":
@@ -302,8 +301,6 @@ final class RemoteAgent: ObservableObject {
             DiagnosticsLog.write("remote: unlock requested")
             injector.unlock(password: pw)
             toast("Mac wird entsperrt …")
-        case "deckHello", "deckBye", "deckRun", "deckPreviewReady", "deckSave", "deckMove", "deckRemove":
-            DeckController.shared.handle(type, message: msg)
         case "status":
             sendStatus()
         default:
@@ -323,10 +320,6 @@ final class RemoteAgent: ObservableObject {
         guard let data = try? JSONSerialization.data(withJSONObject: object),
               let sealed = config.crypto.seal(kind, data) else { return }
         task?.send(.data(sealed)) { _ in }
-    }
-
-    func sendDeck(_ message: [String: Any]) {
-        sendEncrypted(.control, message)
     }
 
     func toast(_ text: String) {

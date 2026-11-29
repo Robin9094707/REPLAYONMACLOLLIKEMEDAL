@@ -7,14 +7,11 @@ enum DeckSmokeTest {
         let configuration = DeckConfiguration()
         let data = try JSONEncoder().encode(configuration)
         let restored = try JSONDecoder().decode(DeckConfiguration.self, from: data)
-        precondition(!restored.ipadEnabled && restored.sharing == .ask)
         precondition(restored.buttons.allSatisfy(\.valid))
         precondition(restored.buttons.first?.serverHost == "simplexsmp.eu")
 
-        var script = DeckButton(title: "Skript", steps: [DeckStep(action: .script, value: "/tmp/test.sh")])
-        precondition(script.valid && !script.remoteAllowed)
-        script.allowRemoteScripts = true
-        precondition(script.remoteAllowed)
+        let script = DeckButton(title: "Skript", steps: [DeckStep(action: .script, value: "/tmp/test.sh")])
+        precondition(script.valid)
         precondition(!DeckAction.link.isValid("file:///tmp/test.sh"))
         precondition(!DeckAction.prism.isValid("--help"))
         precondition(!DeckAction.wait.isValid("nan"))
@@ -23,7 +20,7 @@ enum DeckSmokeTest {
         let legacy = #"{"buttons":[{"id":"7CDAB8F3-0951-4D08-B87B-7548E71774AD","title":"Alt","symbol":"bolt.fill","color":"blue","serverStatus":false,"host":"simplexsmp.eu","port":25565,"allowRemoteScripts":false,"steps":[{"id":"31FA60E1-C170-472E-B18F-2975817BAC43","action":"clip","value":""}]}],"ipadEnabled":true,"sharing":"ask","shareScreen":false}"#
         let migrated = try JSONDecoder().decode(DeckConfiguration.self, from: Data(legacy.utf8))
         precondition(migrated.buttons.first?.tileSize == .standard && migrated.buttons.first?.valid == true)
-        precondition(migrated.ipadEnabled && migrated.tileDensity == nil)
+        precondition(migrated.tileDensity == nil)
         try verifyMinecraftControls(migrated)
         try verifyGridInput(migrated)
         try verifyLiveDeck(migrated)
@@ -54,7 +51,6 @@ enum DeckSmokeTest {
         precondition(MinecraftCommandBatch.commands(String(repeating: "a", count: 256)) == nil)
         precondition(MinecraftCommandBatch.commands(Array(repeating: "/list", count: 33).joined(separator: "\n")) == nil)
         precondition(MinecraftDeckKey(name: "T").valid && !MinecraftDeckKey(name: "").valid)
-        precondition(!DeckButton(title: "Minecraft", steps: [DeckStep(action: .minecraft, value: "/list")]).remoteAllowed)
         precondition(DeckButton(title: "Uhr", steps: [], size: .wide, widget: .clock).valid)
         precondition(DeckWidget.allCases.allSatisfy { DeckButton.symbols.contains($0.symbol) })
         precondition(DeckAction.shell.isValid("printf 'Hallo'") && !DeckAction.shell.isValid(""))
@@ -74,7 +70,7 @@ enum DeckSmokeTest {
         precondition(roundtrip.buttons[0].placeholder == "SMP" && roundtrip.buttons[0].artwork == customized.buttons[0].artwork)
         precondition(roundtrip.buttons[0].position == isolated && roundtrip.themeOverrides?["blocks"]?.landscape == false)
         let art = DeckButton(title: "GIF", steps: [], artwork: customized.buttons[0].artwork, mark: .image, decorative: true)
-        precondition(art.valid && art.isArtworkOnly && !art.remoteAllowed)
+        precondition(art.valid && art.isArtworkOnly)
         let link = DeckButton(title: "SMP", steps: [DeckStep(action: .link, value: "simplexsmp.eu")])
         precondition(link.valid && link.isSingleLink && link.steps[0].input == "https://simplexsmp.eu")
         precondition(!DeckAction.link.isValid(DeckLink.normalized("file:///tmp/test.sh")))
@@ -84,13 +80,6 @@ enum DeckSmokeTest {
         precondition(widget.valid)
         widget.scriptWidget?.source = "  "
         precondition(!widget.valid)
-
-        var peer = DeckPeer(lastSeen: 10, visible: true)
-        let request = UUID()
-        precondition(!peer.consume(token: UUID(), request: request))
-        precondition(peer.consume(token: peer.token, request: request))
-        precondition(!peer.consume(token: peer.token, request: request))
-        precondition(peer.isReachable(at: 22) && !peer.isReachable(at: 23))
 
         let host = "simplexsmp.eu"
         let query = MinecraftStatusPacket.request(host: host, port: 25565)
@@ -139,8 +128,8 @@ enum DeckSmokeTest {
         precondition(decoded.backgroundVideo == config.backgroundVideo && decoded.buttons.last?.pressSound == live.pressSound)
         precondition(decoded.buttons.last?.displayedLiveSections == [.music, .network])
         for action in DeckAction.powerActions {
-            var power = DeckButton(title: action.title, allowRemoteScripts: true, steps: [DeckStep(action: action)])
-            precondition(power.valid && !power.remoteAllowed)
+            var power = DeckButton(title: action.title, steps: [DeckStep(action: action)])
+            precondition(power.valid)
             power.steps.append(DeckStep(action: .wait, value: "1"))
             precondition(!power.valid)
         }

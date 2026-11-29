@@ -43,7 +43,7 @@ jobs:
           if-no-files-found: error
 
   ios:
-    name: iOS-App (Simplex Remote, unsignierte IPA)
+    name: iPhone-App (Simplex Remote, unsignierte IPA)
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
@@ -71,6 +71,8 @@ jobs:
             -sdk iphoneos CURRENT_PROJECT_VERSION=${BUILD_NUMBER} \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build | tail -n 60
           test -f build/Release-iphoneos/SimplexRemote.app/SimplexRemote
+          family=$(plutil -extract UIDeviceFamily json -o - build/Release-iphoneos/SimplexRemote.app/Info.plist)
+          test "$family" = '[1]'
 
       - name: IPA packen
         working-directory: iOS
@@ -99,6 +101,7 @@ jobs:
         run: |
           pip install -r server/requirements.txt
           python -m py_compile server/relay.py
+          python -m unittest discover -s server
       - uses: actions/upload-artifact@v4
         with:
           name: SimplexRelay-Server-${{ github.run_number }}
@@ -108,8 +111,10 @@ jobs:
             server/README.md
 
   release:
-    name: GitHub Release (nur bei Tags v*)
-    if: startsWith(github.ref, 'refs/tags/v')
+    name: GitHub Release
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))
     needs: [mac, ios, server]
     runs-on: ubuntu-latest
     steps:
@@ -118,6 +123,8 @@ jobs:
           path: artifacts
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v1.0.{0}', github.run_number) }}
+          target_commitish: ${{ github.sha }}
           files: |
             artifacts/**/*.dmg
             artifacts/**/*.zip

@@ -75,16 +75,6 @@ struct DeckView: View {
                 Button("Fertig") { showSettings = false }.keyboardShortcut(.defaultAction)
             }.padding(20)
         }
-        .alert("Makro auf dem iPad anzeigen?", isPresented: Binding(
-            get: { deck.shareRequest != nil },
-            set: { if !$0 { deck.dismissShareRequest() } }
-        ), presenting: deck.shareRequest) { button in
-            Button("Am Mac starten") { deck.resolveSharing(button, share: false) }
-            Button("Starten & teilen") { deck.resolveSharing(button, share: true) }
-            Button("Abbrechen", role: .cancel) { deck.dismissShareRequest() }
-        } message: { button in
-            Text("„\(button.title)“ wird auf dem Mac ausgeführt. Das iPad zeigt den Fortschritt.")
-        }
     }
 
     private var revealToolbar: some View {
@@ -561,21 +551,23 @@ struct DeckSettingsView: View {
                 }
                 Toggle("Hinterlegtes iPad automatisch verbinden", isOn: $sidecar.automaticallyConnect)
                 Toggle("Deck im Vollbild öffnen", isOn: $sidecar.fullScreen)
+                Toggle("iPad-Bildschirmposition merken", isOn: $sidecar.restoreLayout)
+                if sidecar.restoreLayout {
+                    HStack {
+                        Button("Aktuelle Anordnung speichern") { sidecar.saveCurrentPosition() }
+                        Button("Position zurücksetzen") { sidecar.forgetPosition() }
+                            .disabled(!sidecar.hasSavedPosition)
+                    }
+                    if !sidecar.layoutStatus.isEmpty {
+                        Text(sidecar.layoutStatus).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 HStack {
                     Text(sidecar.status).foregroundStyle(.secondary)
                     Spacer()
                     Button("Verbinden & Deck öffnen", systemImage: "ipad.landscape") { sidecar.connectNow() }
                         .disabled(sidecar.deviceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
-            }
-            Section("Simplex Remote") {
-                Toggle("Deck in Simplex Remote freigeben", isOn: $deck.configuration.ipadEnabled)
-                Picker("Beim Start eines Makros am Mac", selection: $deck.configuration.sharing) {
-                    ForEach(DeckSharing.allCases) { mode in Text(mode.title).tag(mode) }
-                }.disabled(!deck.configuration.ipadEnabled)
-                Toggle("Beim Teilen den Mac-Bildschirm kurz spiegeln", isOn: $deck.configuration.shareScreen)
-                    .disabled(!deck.configuration.ipadEnabled || deck.configuration.sharing == .never)
-                Button("Remote-Einstellungen öffnen") { WindowManager.shared.showSettings(tab: .remote) }
             }
         }
         .formStyle(.grouped)
@@ -754,12 +746,6 @@ private struct DeckButtonEditor: View {
                     if button.containsPowerAction {
                         Text("Sitzungsaktionen sind einzelne Tasten. Der Mac fragt vor dem Ausführen nach.")
                             .font(.caption).foregroundStyle(.secondary)
-                    } else if button.steps.contains(where: { $0.action.requiresRemoteApproval }) {
-                        Section {
-                            Toggle("Diese Taste auch vom iPad ausführen lassen", isOn: $button.allowRemoteScripts)
-                        } footer: {
-                            Text("Die Option gilt für die gekoppelte App Simplex Remote. Über Sidecar bedienst du das Mac-Fenster direkt.")
-                        }
                     }
                 }
             }

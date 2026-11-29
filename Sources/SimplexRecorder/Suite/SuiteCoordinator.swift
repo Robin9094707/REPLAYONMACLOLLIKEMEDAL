@@ -55,6 +55,8 @@ final class SuiteCoordinator {
         KeyboardRemapper.shared.config = config
         KeyboardRemapper.shared.update()
 
+        ClipboardHistory.shared.update()
+        if !suite.awakeMenu, AwakeTimer.shared.deadline != nil { AwakeTimer.shared.stop() }
         CloseToQuit.shared.update()
         DockPreview.shared.update()
         GameWindowAssistant.shared.update()

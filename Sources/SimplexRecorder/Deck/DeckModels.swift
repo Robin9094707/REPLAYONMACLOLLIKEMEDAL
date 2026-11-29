@@ -1,18 +1,5 @@
 import Foundation
 
-enum DeckSharing: String, Codable, CaseIterable, Identifiable {
-    case never, ask, automatic
-
-    var id: Self { self }
-    var title: String {
-        switch self {
-        case .never: return "Nur am Mac"
-        case .ask: return "Jedes Mal fragen"
-        case .automatic: return "Automatisch bei erreichbarem iPad"
-        }
-    }
-}
-
 enum DeckColor: String, Codable, CaseIterable, Identifiable {
     case blue, purple, green, orange, pink, gray
     var id: Self { self }
@@ -61,10 +48,6 @@ enum DeckAction: String, Codable, CaseIterable, Identifiable {
         case .logout: return "rectangle.portrait.and.arrow.right"
         default: return "power"
         }
-    }
-
-    var requiresRemoteApproval: Bool {
-        self == .script || self == .shell || self == .shortcut || self == .minecraft
     }
 
     func isValid(_ value: String) -> Bool {
@@ -154,7 +137,6 @@ struct DeckButton: Codable, Identifiable {
     var serverStatus = false
     var host = "simplexsmp.eu"
     var port = 25565
-    var allowRemoteScripts = false
     var steps: [DeckStep] = [DeckStep()]
     var size: DeckTileSize?
     var widget: DeckWidget?
@@ -176,9 +158,6 @@ struct DeckButton: Codable, Identifiable {
     var isArtworkOnly: Bool { decorative == true && widget == nil && !serverStatus }
     var isSingleLink: Bool { widget == nil && !serverStatus && steps.count == 1 && steps.first?.action == .link }
     var containsPowerAction: Bool { steps.contains { $0.action.isPowerAction } }
-    var remoteAllowed: Bool {
-        !isArtworkOnly && !containsPowerAction && (allowRemoteScripts || !steps.contains { $0.action.requiresRemoteApproval })
-    }
     var displayedLiveSections: [DeckLiveSection] { liveSections ?? DeckLiveSection.allCases }
     var valid: Bool {
         guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
@@ -212,9 +191,6 @@ struct DeckButton: Codable, Identifiable {
 
 struct DeckConfiguration: Codable {
     var buttons = DeckButton.defaults
-    var ipadEnabled = false
-    var sharing = DeckSharing.ask
-    var shareScreen = false
     var tileDensity: DeckTileDensity?
     var theme: DeckTheme?
     var animateArtwork: Bool?
@@ -597,27 +573,5 @@ struct MinecraftDeckControls: Codable, Equatable {
 
     var valid: Bool {
         chatKey.valid && submitKey.valid && (0.10...2).contains(chatDelay) && (0.25...4).contains(interval)
-    }
-}
-
-/// Short-lived capabilities let a paired foreground iPad submit a saved action once.
-struct DeckPeer {
-    let token = UUID()
-    var lastSeen: TimeInterval
-    var visible: Bool
-    private var requests: Set<UUID> = []
-
-    init(lastSeen: TimeInterval, visible: Bool) {
-        self.lastSeen = lastSeen
-        self.visible = visible
-    }
-
-    func isReachable(at uptime: TimeInterval) -> Bool { uptime - lastSeen < 13 }
-
-    var canAcceptRequests: Bool { requests.count < 4096 }
-
-    mutating func consume(token: UUID, request: UUID) -> Bool {
-        guard token == self.token, canAcceptRequests else { return false }
-        return requests.insert(request).inserted
     }
 }

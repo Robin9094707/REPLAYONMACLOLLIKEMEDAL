@@ -47,6 +47,8 @@ final class WindowManager: NSObject, NSWindowDelegate {
     private var onboardingWindow: NSWindow?
     private var taskManagerWindow: NSWindow?
     private var cleanerWindow: NSWindow?
+    private var clipboardWindow: NSWindow?
+    private var clipboardTarget: NSRunningApplication?
     private var deckWindow: NSWindow?
     private var pendingDeckPlacement: (screen: NSScreen, fullScreen: Bool)?
     private var deckFrameBeforeMaximize: NSRect?
@@ -120,6 +122,34 @@ final class WindowManager: NSObject, NSWindowDelegate {
                                            size: NSSize(width: 900, height: 640), autosave: "SimplexCleaner")
         }
         present(cleanerWindow)
+    }
+
+    func showClipboard() {
+        guard !InputInjector.isScreenLocked else { return }
+        if let front = NSWorkspace.shared.frontmostApplication,
+           front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            clipboardTarget = front
+        }
+        if clipboardWindow == nil {
+            clipboardWindow = makeToolWindow(title: "Zwischenablage",
+                                            view: AnyView(ClipboardHistoryView(paste: pasteFromHistory)),
+                                            size: NSSize(width: 630, height: 510), autosave: "SimplexClipboard")
+        }
+        present(clipboardWindow)
+    }
+
+    private func pasteFromHistory(_ entry: ClipboardHistory.Entry) -> Bool {
+        guard AXIsProcessTrusted(), let target = clipboardTarget, !target.isTerminated,
+              ClipboardHistory.shared.copy(entry) else { return false }
+        clipboardWindow?.close()
+        target.activate()
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(180))
+            guard !InputInjector.isScreenLocked,
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processIdentifier else { return }
+            InputInjector().pressKey("v", modifiers: ["cmd"], to: target.processIdentifier)
+        }
+        return true
     }
 
     func showDeck() {
@@ -250,7 +280,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
         }
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(150))
-            let ours = [self.settingsWindow, self.onboardingWindow, self.taskManagerWindow, self.cleanerWindow, self.deckWindow]
+            let ours = [self.settingsWindow, self.onboardingWindow, self.taskManagerWindow, self.cleanerWindow, self.clipboardWindow, self.deckWindow]
             let visible = ours.contains { $0?.isVisible == true }
             if !visible { NSApp.setActivationPolicy(.accessory) }
         }

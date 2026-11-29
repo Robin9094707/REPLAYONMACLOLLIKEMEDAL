@@ -160,16 +160,3 @@ final class DeckLiveStatus: ObservableObject {
         return (nil, couldNotRead ? "Titel nicht verfügbar · Automation prüfen" : "Keine Musik spielt")
     }
 }
-
-enum DeckMediaCommand: String, CaseIterable, Identifiable {
-    case previous, playPause, next
-
-    var id: Self { self }
-    var key: MediaKey {
-        switch self {
-        case .previous: return .previous
-        case .playPause: return .playPause
-        case .next: return .next
-        }
-    }
-}

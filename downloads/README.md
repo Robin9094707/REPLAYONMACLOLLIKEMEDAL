@@ -1,13 +1,9 @@
-# ⬇️ Downloads
+# Downloads
 
-| Datei | Wofür |
-|---|---|
-| [SimplexSuite-1.0.42.dmg](SimplexSuite-1.0.42.dmg) | **macOS-App** mit korrigiertem Ziehen und Ablegen im Simplex Deck. Öffnen und „Simplex Suite“ in den Ordner Programme ziehen. |
-| [SimplexSuite-1.0.42.zip](SimplexSuite-1.0.42.zip) | Mac-App als ZIP |
-| [SimplexSuite-1.0.42-DMG.zip](SimplexSuite-1.0.42-DMG.zip) | DMG in einer ZIP-Datei |
-| [SimplexRemote.ipa](SimplexRemote.ipa) | **iPhone- und iPad-App**, Build 41. Die IPA ist unsigniert und lässt sich mit Sideloadly oder AltStore installieren. |
-| [relay.py](relay.py) | **Server** für den VPS (CubeCoders AMP, Python App Runner) |
-| [requirements.txt](requirements.txt) | Abhängigkeit des Servers |
-| [README-Server.md](README-Server.md) | Anleitung: Server, HTTPS-Domain, Koppeln |
+[Neueste Mac- und iPhone-Version auf GitHub Releases](https://github.com/Robin9094707/REPLAYONMACLOLLIKEMEDAL/releases/latest)
 
-[GitHub Actions, macOS-Build 42](https://github.com/Robin9094707/REPLAYONMACLOLLIKEMEDAL/actions/runs/46302274025)
+- **macOS:** `SimplexSuite-*.dmg` öffnen und Simplex Suite in Programme ziehen.
+- **iPhone:** `SimplexRemote.ipa` mit Sideloadly oder AltStore signieren und installieren.
+- **Relay:** [relay.py](relay.py), [requirements.txt](requirements.txt) und [Server-Anleitung](README-Server.md).
+
+[Builds für main auf GitHub Actions](https://github.com/Robin9094707/REPLAYONMACLOLLIKEMEDAL/actions/workflows/build.yml?query=branch%3Amain)

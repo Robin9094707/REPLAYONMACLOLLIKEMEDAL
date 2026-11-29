@@ -29,15 +29,6 @@ struct MacDetailView: View {
         ScrollView {
             VStack(spacing: 18) {
                 hero(status, online: online)
-                if store.supportsDeck {
-                    Button { store.openDeck(mac) } label: {
-                        Label("Simplex Deck öffnen", systemImage: "square.grid.3x3.fill")
-                            .font(.headline).foregroundStyle(.cyan).frame(maxWidth: .infinity)
-                            .padding(.vertical, 16)
-                    }
-                    .buttonStyle(.plain)
-                    .glassCard()
-                }
                 if online, let status {
                     if !status.trusted { PermissionBanner(mac: mac) }
                     gauges(status)
@@ -90,7 +81,6 @@ struct MacDetailView: View {
         }
         .onAppear {
             refreshUnlock()
-            store.selectDeckMac(mac)
         }
         .onDisappear { if session == nil { store.detach(mac) } }
     }

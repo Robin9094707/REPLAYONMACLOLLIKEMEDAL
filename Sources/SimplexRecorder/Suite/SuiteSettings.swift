@@ -70,6 +70,14 @@ final class SuiteSettings: ObservableObject {
     @Published var taskManagerShowBackground: Bool { didSet { d.set(taskManagerShowBackground, forKey: "suite.tmBackground") } }
     @Published var quitAllExclusions: [String] { didSet { d.set(quitAllExclusions, forKey: "suite.quitAllExclusions") } }
 
+    @Published var clipboardHistory: Bool { didSet { d.set(clipboardHistory, forKey: "suite.clipboardHistory") } }
+    @Published var clipboardShortcut: Bool { didSet { d.set(clipboardShortcut, forKey: "suite.clipboardShortcut") } }
+    @Published var clipboardDays: Int { didSet { d.set(clipboardDays, forKey: "suite.clipboardDays") } }
+    @Published var clipboardExclusions: [String] { didSet { d.set(clipboardExclusions, forKey: "suite.clipboardExclusions") } }
+    @Published var awakeMenu: Bool { didSet { d.set(awakeMenu, forKey: "suite.awakeMenu") } }
+    @Published var awakeDisplay: Bool { didSet { d.set(awakeDisplay, forKey: "suite.awakeDisplay") } }
+    @Published var screenshotPNGCopy: Bool { didSet { d.set(screenshotPNGCopy, forKey: "suite.screenshotPNGCopy") } }
+
     private init() {
         let d = UserDefaults.standard
         d.register(defaults: [
@@ -86,6 +94,14 @@ final class SuiteSettings: ObservableObject {
             "suite.launcherTrigger": LauncherTrigger.leftCommand.rawValue,
             "suite.tmBackground": false,
         ])
+        clipboardHistory = d.bool(forKey: "suite.clipboardHistory")
+        clipboardShortcut = d.object(forKey: "suite.clipboardShortcut") as? Bool ?? true
+        let days = d.integer(forKey: "suite.clipboardDays")
+        clipboardDays = [1, 3, 7, 14, 30].contains(days) ? days : 7
+        clipboardExclusions = d.stringArray(forKey: "suite.clipboardExclusions") ?? []
+        awakeMenu = d.bool(forKey: "suite.awakeMenu")
+        awakeDisplay = d.bool(forKey: "suite.awakeDisplay")
+        screenshotPNGCopy = d.bool(forKey: "suite.screenshotPNGCopy")
         statsInMenuBar = d.bool(forKey: "suite.statsInMenuBar")
         menuBarShowCPU = d.bool(forKey: "suite.mbCPU")
         menuBarShowTemp = d.bool(forKey: "suite.mbTemp")

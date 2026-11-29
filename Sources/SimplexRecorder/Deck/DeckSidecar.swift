@@ -12,6 +12,8 @@ final class DeckSidecar: ObservableObject {
             guard oldValue != deviceName else { return }
             defaults.set(deviceName, forKey: "deck.sidecar.device")
             rememberedDisplayName = ""
+            layoutScreen = nil
+            layoutTask?.cancel()
             stopAttempt()
             status = deviceName.isEmpty ? "iPad auswählen" : "Bereit"
         }
@@ -19,12 +21,21 @@ final class DeckSidecar: ObservableObject {
     @Published var automaticallyConnect: Bool {
         didSet {
             defaults.set(automaticallyConnect, forKey: "deck.sidecar.automatic")
-            if !automaticallyConnect { stopAttempt() }
+            if automaticallyConnect { scheduleAutomaticConnection() } else { stopAttempt() }
         }
     }
     @Published var fullScreen: Bool {
         didSet { defaults.set(fullScreen, forKey: "deck.sidecar.fullScreen") }
     }
+    @Published var restoreLayout: Bool {
+        didSet {
+            defaults.set(restoreLayout, forKey: "deck.sidecar.restoreLayout")
+            layoutTask?.cancel()
+            layoutScreen = nil
+            if restoreLayout { screensChanged() }
+        }
+    }
+    @Published private(set) var layoutStatus = ""
     @Published private(set) var devices: [String] = []
     @Published private(set) var displays: [String] = []
     @Published private(set) var status = "iPad auswählen"
@@ -32,6 +43,19 @@ final class DeckSidecar: ObservableObject {
     private var rememberedDisplayName: String {
         get { defaults.string(forKey: "deck.sidecar.display") ?? "" }
         set { defaults.set(newValue, forKey: "deck.sidecar.display") }
+    }
+    private struct DisplayPosition: Codable {
+        var anchorUUID: String?
+        var anchorName: String
+        var x: Int32
+        var y: Int32
+    }
+
+    private var layoutTask: Task<Void, Never>?
+    private var layoutScreen: CGDirectDisplayID?
+    private var layoutKey: String { "deck.sidecar.position." + targetName.lowercased() }
+    private var savedPosition: DisplayPosition? {
+        defaults.data(forKey: layoutKey).flatMap { try? JSONDecoder().decode(DisplayPosition.self, from: $0) }
     }
     private var generation = 0
     private var observed: [Any] = []
@@ -44,10 +68,11 @@ final class DeckSidecar: ObservableObject {
 
     private init() {
         let defaults = UserDefaults.standard
-        defaults.register(defaults: ["deck.sidecar.automatic": true, "deck.sidecar.fullScreen": true])
+        defaults.register(defaults: ["deck.sidecar.automatic": true, "deck.sidecar.fullScreen": true, "deck.sidecar.restoreLayout": true])
         deviceName = defaults.string(forKey: "deck.sidecar.device") ?? ""
         automaticallyConnect = defaults.bool(forKey: "deck.sidecar.automatic")
         fullScreen = defaults.bool(forKey: "deck.sidecar.fullScreen")
+        restoreLayout = defaults.bool(forKey: "deck.sidecar.restoreLayout")
     }
 
     func start() {
@@ -70,6 +95,7 @@ final class DeckSidecar: ObservableObject {
     func useDisplay(named name: String) {
         guard !targetName.isEmpty, extendedDisplays.filter({ $0.localizedName == name }).count == 1 else { return }
         rememberedDisplayName = name
+        layoutScreen = nil
         openDeck()
     }
 
@@ -81,7 +107,7 @@ final class DeckSidecar: ObservableObject {
     func openDeck() {
         deckClosedByUser = false
         if let screen = targetScreen() {
-            show(on: screen, force: true)
+            showWhenReady(on: screen, force: true)
         } else if automaticallyConnect && !targetName.isEmpty && attempt == nil {
             connectNow()
         }
@@ -97,7 +123,7 @@ final class DeckSidecar: ObservableObject {
             return
         }
         if let screen = targetScreen() {
-            show(on: screen, force: true)
+            showWhenReady(on: screen, force: true)
             return
         }
         guard !InputInjector.isScreenLocked else {
@@ -146,7 +172,7 @@ final class DeckSidecar: ObservableObject {
         for iteration in 0..<24 {
             guard !Task.isCancelled, generation == expected else { return }
             if let screen = targetScreen() {
-                show(on: screen, force: false)
+                showWhenReady(on: screen, force: false)
                 return
             }
             if pendingDisplayIDs == nil {
@@ -221,11 +247,131 @@ final class DeckSidecar: ObservableObject {
         refreshDisplays()
         guard !targetName.isEmpty else { return }
         if let screen = targetScreen() {
-            if (automaticallyConnect || pendingDisplayIDs != nil) && !deckClosedByUser { show(on: screen, force: false) }
-        } else if presentedDisplay != nil {
-            presentedDisplay = nil
-            status = "Sidecar getrennt"
+            showWhenReady(on: screen, force: false)
+        } else {
+            layoutTask?.cancel()
+            layoutScreen = nil
+            if presentedDisplay != nil {
+                presentedDisplay = nil
+                status = "Sidecar getrennt"
+            }
         }
+    }
+
+    private func showWhenReady(on screen: NSScreen, force: Bool) {
+        let shouldShow = force || ((automaticallyConnect || pendingDisplayIDs != nil) && !deckClosedByUser)
+        guard restoreLayout, confirmedConnection || isSidecarConnected, let id = screen.deckDisplayID else {
+            if shouldShow { show(on: screen, force: force) }
+            return
+        }
+
+        // Resolve the screen again after WindowServer finishes attaching or moving it.
+        // Restore before placing the Deck, which may enter native fullscreen.
+        layoutTask?.cancel()
+        layoutTask = Task {
+            do { try await Task.sleep(for: .milliseconds(550)) } catch { return }
+            guard let current = targetScreen(), current.deckDisplayID == id,
+                  confirmedConnection || isSidecarConnected else { return }
+            if layoutScreen != id, let position = savedPosition {
+                if restore(position, on: id) { layoutScreen = id }
+            } else {
+                savePosition(of: id)
+                layoutScreen = id
+            }
+            if shouldShow && !deckClosedByUser {
+                let updated = NSScreen.screens.first { $0.deckDisplayID == id } ?? current
+                show(on: updated, force: force)
+            }
+        }
+    }
+
+    var hasSavedPosition: Bool { savedPosition != nil }
+
+    func saveCurrentPosition() {
+        guard isSidecarConnected, let id = targetScreen()?.deckDisplayID else {
+            layoutStatus = "Verbinde das iPad als separaten Bildschirm."
+            return
+        }
+        layoutTask?.cancel()
+        savePosition(of: id)
+        layoutScreen = id
+    }
+
+    func forgetPosition() {
+        layoutTask?.cancel()
+        defaults.removeObject(forKey: layoutKey)
+        layoutScreen = nil
+        layoutStatus = "Gespeicherte Anordnung gelöscht"
+    }
+
+    private func savePosition(of id: CGDirectDisplayID) {
+        let target = CGDisplayBounds(id)
+        let neighbors = NSScreen.screens.compactMap { screen -> (NSScreen, CGFloat)? in
+            guard let other = screen.deckDisplayID, other != id,
+                  CGDisplayIsInMirrorSet(other) == 0 else { return nil }
+            let rect = CGDisplayBounds(other)
+            let y = min(target.maxY, rect.maxY) - max(target.minY, rect.minY)
+            let x = min(target.maxX, rect.maxX) - max(target.minX, rect.minX)
+            let verticalEdge = abs(target.minX - rect.maxX) < 1 || abs(target.maxX - rect.minX) < 1
+            let horizontalEdge = abs(target.minY - rect.maxY) < 1 || abs(target.maxY - rect.minY) < 1
+            let overlap = max(verticalEdge ? y : 0, horizontalEdge ? x : 0)
+            return overlap > 0 ? (screen, overlap) : nil
+        }
+        guard let screen = neighbors.max(by: { $0.1 < $1.1 })?.0,
+              let other = screen.deckDisplayID, id != CGMainDisplayID() else { return }
+        let anchor = CGDisplayBounds(other)
+        let placement = DisplayPosition(anchorUUID: displayUUID(other), anchorName: screen.localizedName,
+                                        x: Int32(target.minX - anchor.minX), y: Int32(target.minY - anchor.minY))
+        if let data = try? JSONEncoder().encode(placement) {
+            defaults.set(data, forKey: layoutKey)
+            layoutStatus = "Anordnung gespeichert · neben „\(placement.anchorName)“"
+        }
+    }
+
+    private func displayUUID(_ id: CGDirectDisplayID) -> String? {
+        guard let uuid = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue() else { return nil }
+        return CFUUIDCreateString(kCFAllocatorDefault, uuid) as String
+    }
+
+    private func restore(_ position: DisplayPosition, on id: CGDirectDisplayID) -> Bool {
+        guard id != CGMainDisplayID() else {
+            layoutStatus = "Wähle am Mac einen anderen Hauptbildschirm."
+            return false
+        }
+        let screens = NSScreen.screens.filter { $0.deckDisplayID != id }
+        let byUUID = screens.first {
+            guard let anchor = $0.deckDisplayID, let uuid = position.anchorUUID else { return false }
+            return displayUUID(anchor) == uuid
+        }
+        let byName = screens.filter { $0.localizedName == position.anchorName }
+        guard let anchor = (byUUID ?? (byName.count == 1 ? byName.first : nil))?.deckDisplayID else {
+            layoutStatus = "„\(position.anchorName)“ fehlt · Anordnung bleibt gespeichert"
+            return false
+        }
+        let origin = CGDisplayBounds(anchor).origin
+        let x = Int32(origin.x) + position.x
+        let y = Int32(origin.y) + position.y
+        let current = CGDisplayBounds(id).origin
+        if Int32(current.x) == x && Int32(current.y) == y {
+            layoutStatus = "Gespeicherte Anordnung aktiv"
+            return true
+        }
+        var config: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&config) == .success, let config else {
+            layoutStatus = "macOS konnte die Anordnung gerade nicht ändern."
+            return false
+        }
+        guard CGConfigureDisplayOrigin(config, id, x, y) == .success else {
+            CGCancelDisplayConfiguration(config)
+            layoutStatus = "macOS hat die gespeicherte Position abgelehnt."
+            return false
+        }
+        guard CGCompleteDisplayConfiguration(config, .forSession) == .success else {
+            layoutStatus = "macOS konnte die gespeicherte Position gerade nicht übernehmen."
+            return false
+        }
+        layoutStatus = "Gespeicherte Anordnung wiederhergestellt"
+        return true
     }
 
     private func show(on screen: NSScreen, force: Bool) {

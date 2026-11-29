@@ -326,11 +326,13 @@ final class AppState: ObservableObject {
                 Task { @MainActor in AppState.shared.takeScreenshot() }
             }
         }
+        ClipboardHistory.shared.registerShortcut()
     }
 
     /// Used by the shortcut recorder so the old combo doesn't fire while typing a new one.
     func suspendHotKeys() {
         HotKeyCenter.shared.unregisterAll()
+        ClipboardHistory.shared.markShortcutSuspended()
         registeredClipKey = nil
         registeredPauseKey = nil
         registeredLongKey = nil
@@ -530,9 +532,9 @@ final class AppState: ObservableObject {
                     OverlayHUD.shared.show(symbol: "camera.fill", title: "Screenshot gespeichert",
                                            subtitle: "\(image.width)×\(image.height)", tint: .systemBlue)
                 }
-                if settings.copyClipToClipboard {
+                if settings.copyClipToClipboard || SuiteSettings.shared.screenshotPNGCopy {
                     NSPasteboard.general.clearContents()
-                    NSPasteboard.general.writeObjects([NSImage(cgImage: image, size: .zero)])
+                    NSPasteboard.general.setData(data, forType: .png)
                 }
                 DiagnosticsLog.write("screenshot saved \(url.lastPathComponent)")
             } catch {
