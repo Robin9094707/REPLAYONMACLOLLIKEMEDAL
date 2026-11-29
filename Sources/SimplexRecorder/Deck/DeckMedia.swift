@@ -160,13 +160,15 @@ struct DeckVideoBackdrop: NSViewRepresentable {
             super.viewDidMoveToWindow()
             NotificationCenter.default.removeObserver(self)
             if let window {
-                NotificationCenter.default.addObserver(self, selector: #selector(updatePlayback),
+                NotificationCenter.default.addObserver(self, selector: #selector(occlusionChanged(_:)),
                                                        name: NSWindow.didChangeOcclusionStateNotification, object: window)
             }
             updatePlayback()
         }
 
-        @objc private func updatePlayback() {
+        @objc private func occlusionChanged(_ notification: Notification) { updatePlayback() }
+
+        private func updatePlayback() {
             if window?.occlusionState.contains(.visible) == true { player?.play() }
             else { player?.pause() }
         }

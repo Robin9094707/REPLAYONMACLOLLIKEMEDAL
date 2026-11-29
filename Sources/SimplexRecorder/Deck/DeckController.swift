@@ -599,8 +599,9 @@ final class DeckController: ObservableObject {
 
     private func sendSnapshot(to client: UUID) {
         guard remoteAllowed, let peer = peers[client] else { return }
+        let locked = InputInjector.isScreenLocked
         var message: [String: Any] = ["t": "deckState", "client": client.uuidString, "enabled": true,
-                                      "token": peer.token.uuidString, "locked": InputInjector.isScreenLocked]
+                                      "token": peer.token.uuidString, "locked": locked]
         if peer.visible {
             let live = DeckLiveStatus.shared
             message["buttons"] = configuration.buttons.map { button -> [String: Any] in
@@ -613,6 +614,10 @@ final class DeckController: ObservableObject {
                 } else if let widget = button.widget {
                     data["widget"] = widget.rawValue
                     data["columns"] = min(button.tileSize.columns, 32)
+                    if locked && (widget == .live || widget == .music || widget == .sidecar) {
+                        data["text"] = "Mac gesperrt"
+                        return data
+                    }
                     let sections = button.displayedLiveSections
                     if widget == .live {
                         data["live"] = sections.compactMap { section -> String? in

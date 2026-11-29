@@ -221,7 +221,7 @@ struct DeckRemoteView: View {
         let gap: CGFloat = 13
         let columns = max(1, Int((max(width - 44, 1) + gap) / (136 + gap)))
         let cell = max(1, (width - 44 - CGFloat(columns - 1) * gap) / CGFloat(columns))
-        let rows = tileRows(status.tiles, columns: columns)
+        let rows = tileRows(status.tiles, columns: columns, showBattery: batteryPlacement == .tile)
         return ScrollView {
             if status.locked {
                 Label("Der Mac ist gesperrt. Serverstatus bleibt verfügbar.", systemImage: "lock")
@@ -232,11 +232,11 @@ struct DeckRemoteView: View {
                                        description: Text("Tippe oben auf +, um eine Taste anzulegen."))
             } else {
                 LazyVStack(alignment: .leading, spacing: gap) {
-                    if batteryPlacement == .tile {
-                        DeckDeviceBattery(compact: false).frame(width: cell)
-                    }
                     ForEach(rows.indices, id: \.self) { index in
                         HStack(alignment: .top, spacing: gap) {
+                            if index == 0 && batteryPlacement == .tile {
+                                DeckDeviceBattery(compact: false).frame(width: cell)
+                            }
                             ForEach(rows[index]) { tile in
                                 let span = CGFloat(min(columns, tile.columns))
                                 tileControl(tile, status: status)
@@ -252,12 +252,15 @@ struct DeckRemoteView: View {
         .scrollBounceBehavior(.basedOnSize)
     }
 
-    private func tileRows(_ tiles: [RemoteDeckTile], columns: Int) -> [[RemoteDeckTile]] {
-        var rows: [[RemoteDeckTile]] = []
-        var remaining = 0
+    private func tileRows(_ tiles: [RemoteDeckTile], columns: Int, showBattery: Bool) -> [[RemoteDeckTile]] {
+        var rows: [[RemoteDeckTile]] = showBattery ? [[]] : []
+        var remaining = showBattery ? columns - 1 : 0
         for tile in tiles {
             let span = min(tile.columns, columns)
-            if remaining < span { rows.append([]); remaining = columns }
+            if remaining < span {
+                rows.append([])
+                remaining = columns
+            }
             rows[rows.count - 1].append(tile)
             remaining -= span
         }
@@ -612,13 +615,25 @@ private struct DeckDeviceBattery: View {
     private func refresh() {
         let device = UIDevice.current
         device.isBatteryMonitoringEnabled = true
-        guard device.batteryLevel >= 0 else { return }
+        guard device.batteryLevel >= 0 else {
+            display = "Akku nicht verfügbar"
+            symbol = "battery.0percent"
+            tint = .secondary
+            return
+        }
         let percent = Int((device.batteryLevel * 100).rounded())
         let charging = device.batteryState == .charging
         let full = device.batteryState == .full
         let detail = charging ? " · Lädt" : (full ? " · Voll" : "")
         display = "\(percent) %\(detail)"
-        symbol = charging ? "battery.100percent.bolt" : (percent <= 20 ? "battery.25percent" : "battery.75percent")
+        let levelSymbol = switch percent {
+        case 0...5: "battery.0percent"
+        case 6...25: "battery.25percent"
+        case 26...50: "battery.50percent"
+        case 51...75: "battery.75percent"
+        default: "battery.100percent"
+        }
+        symbol = charging ? "battery.100percent.bolt" : levelSymbol
         tint = charging || full ? .mint : (percent <= 20 ? .orange : .cyan)
     }
 }

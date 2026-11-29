@@ -287,7 +287,23 @@ private struct DeckLiveWidget: View {
 
     private var notices: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Simplex-Mitteilungen").font(.headline)
+            HStack {
+                Text("Simplex-Mitteilungen").font(.headline)
+                Spacer()
+                Button("macOS-Mitteilungszentrale", systemImage: "arrow.up.right.square") {
+                    if GameWindowAssistant.isTrusted {
+                        showNotices = false
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(180))
+                            InputInjector().pressKey("n", modifiers: ["fn"])
+                        }
+                    } else {
+                        GameWindowAssistant.requestTrust()
+                    }
+                }
+                .labelStyle(.iconOnly)
+                .help("macOS-Mitteilungszentrale öffnen (Fn + N)")
+            }
             if status.notices.isEmpty {
                 Text("Keine Mitteilungen").foregroundStyle(.secondary)
             } else {
@@ -297,6 +313,7 @@ private struct DeckLiveWidget: View {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(notice.title).font(.subheadline.weight(.semibold))
                                 Text(notice.body).foregroundStyle(.secondary)
+                                Text(notice.date, style: .relative).font(.caption2).foregroundStyle(.secondary)
                                 if let file = notice.file {
                                     Button("Im Finder zeigen") { NSWorkspace.shared.activateFileViewerSelecting([file]) }
                                 }
