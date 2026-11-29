@@ -14,6 +14,52 @@ enum DeckTheme: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum DeckToolbarMode: String, Codable, CaseIterable, Identifiable {
+    case shown, hideInFullScreen, hidden
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .shown: return "Immer anzeigen"
+        case .hideInFullScreen: return "Im Vollbild ausblenden"
+        case .hidden: return "Ausgeblendet"
+        }
+    }
+
+    func hides(fullScreen: Bool) -> Bool {
+        self == .hidden || (self == .hideInFullScreen && fullScreen)
+    }
+}
+
+enum DeckGridSpacing: String, Codable, CaseIterable, Identifiable {
+    case tight, normal, airy
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .tight: return "Eng"
+        case .normal: return "Normal"
+        case .airy: return "Weit"
+        }
+    }
+
+    var gap: CGFloat {
+        switch self {
+        case .tight: return 6
+        case .normal: return 12
+        case .airy: return 18
+        }
+    }
+
+    var inset: CGFloat {
+        switch self {
+        case .tight: return 12
+        case .normal: return 24
+        case .airy: return 30
+        }
+    }
+}
+
 struct DeckThemeOverrides: Codable, Equatable {
     var background: String?
     var surface: String?

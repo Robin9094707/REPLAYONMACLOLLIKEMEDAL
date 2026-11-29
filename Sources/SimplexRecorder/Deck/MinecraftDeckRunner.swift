@@ -20,14 +20,15 @@ final class MinecraftDeckRunner {
         }
     }
 
-    func run(_ step: DeckStep) async throws {
+    func run(_ step: DeckStep, defaults: MinecraftDeckControls) async throws {
         guard !running else { throw Failure.busy }
         guard GameWindowAssistant.isTrusted else { throw Failure.permission }
-        guard let commands = MinecraftCommandBatch.commands(step.input),
-              let app = AppState.shared.detector.minecraftApplication() else { throw Failure.missingGame }
-        let key = (step.minecraftChatKey ?? "t").lowercased()
-        guard MinecraftCommandBatch.isChatKey(key) else { throw Failure.invalid }
-        let interval = step.minecraftInterval ?? 0.5
+        let controls = step.minecraftControls(defaults: defaults)
+        guard controls.valid, let commands = MinecraftCommandBatch.commands(step.input),
+              let chat = code(for: controls.chatKey), let submit = code(for: controls.submitKey) else {
+            throw Failure.invalid
+        }
+        guard let app = AppState.shared.detector.minecraftApplication() else { throw Failure.missingGame }
 
         running = true
         defer { running = false }
@@ -41,16 +42,20 @@ final class MinecraftDeckRunner {
 
         for (index, command) in commands.enumerated() {
             try ensureFocused(pid)
-            input.pressKey(key, modifiers: [], to: pid)
-            try await Task.sleep(for: .milliseconds(150))
+            input.pressKey(code: chat, to: pid)
+            try await Task.sleep(for: .seconds(controls.chatDelay))
             try ensureFocused(pid)
             input.pressKey("a", modifiers: ["cmd"], to: pid)
             input.typeText(command, to: pid)
             try await Task.sleep(for: .milliseconds(130))
             try ensureFocused(pid)
-            input.pressKey("return", modifiers: [], to: pid)
-            if index < commands.count - 1 { try await Task.sleep(for: .seconds(interval)) }
+            input.pressKey(code: submit, to: pid)
+            if index < commands.count - 1 { try await Task.sleep(for: .seconds(controls.interval)) }
         }
+    }
+
+    private func code(for key: MinecraftDeckKey) -> UInt16? {
+        key.code ?? InputInjector.keyCodes[key.name.lowercased()].map { UInt16($0) }
     }
 
     private func ensureFocused(_ pid: pid_t) throws {

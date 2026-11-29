@@ -77,9 +77,48 @@ struct DeckStep: Codable, Identifiable {
     var scriptArguments: String?
     var minecraftChatKey: String?
     var minecraftInterval: Double?
+    var minecraftOpeningKey: MinecraftDeckKey?
+    var minecraftSubmitKey: MinecraftDeckKey?
+    var minecraftChatDelay: Double?
 
     var input: String {
         action == .link ? DeckLink.normalized(value) : value.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var customMinecraftChatKey: MinecraftDeckKey? {
+        get { minecraftOpeningKey ?? minecraftChatKey.map { MinecraftDeckKey(name: $0) } }
+        set {
+            minecraftOpeningKey = newValue
+            minecraftChatKey = nil
+        }
+    }
+
+    func minecraftControls(defaults: MinecraftDeckControls) -> MinecraftDeckControls {
+        MinecraftDeckControls(
+            chatKey: customMinecraftChatKey ?? defaults.chatKey,
+            submitKey: minecraftSubmitKey ?? defaults.submitKey,
+            chatDelay: minecraftChatDelay ?? defaults.chatDelay,
+            interval: minecraftInterval ?? defaults.interval
+        )
+    }
+
+    mutating func resetMinecraftControls() {
+        customMinecraftChatKey = nil
+        minecraftSubmitKey = nil
+        minecraftChatDelay = nil
+        minecraftInterval = nil
+    }
+
+    var hasCustomMinecraftControls: Bool {
+        customMinecraftChatKey != nil || minecraftSubmitKey != nil || minecraftChatDelay != nil || minecraftInterval != nil
+    }
+
+    mutating func updateMinecraftControls(_ new: MinecraftDeckControls, defaults: MinecraftDeckControls) {
+        let previous = minecraftControls(defaults: defaults)
+        if new.chatKey != previous.chatKey { customMinecraftChatKey = new.chatKey }
+        if new.submitKey != previous.submitKey { minecraftSubmitKey = new.submitKey }
+        if new.chatDelay != previous.chatDelay { minecraftChatDelay = new.chatDelay }
+        if new.interval != previous.interval { minecraftInterval = new.interval }
     }
 }
 
@@ -132,8 +171,7 @@ struct DeckButton: Codable, Identifiable {
         return !steps.isEmpty && steps.allSatisfy { step in
             guard step.action.isValid(step.input) else { return false }
             if step.action == .minecraft {
-                return MinecraftCommandBatch.isChatKey(step.minecraftChatKey ?? "t")
-                    && (0.25...4).contains(step.minecraftInterval ?? 0.5)
+                return step.minecraftControls(defaults: .init()).valid
             }
             return true
         }
@@ -157,6 +195,14 @@ struct DeckConfiguration: Codable {
     var theme: DeckTheme?
     var animateArtwork: Bool?
     var themeOverrides: [String: DeckThemeOverrides]?
+    var minecraftControls: MinecraftDeckControls?
+    var toolbarMode: DeckToolbarMode?
+    var gridSpacing: DeckGridSpacing?
+
+    var minecraftDefaults: MinecraftDeckControls {
+        if let minecraftControls, minecraftControls.valid { return minecraftControls }
+        return MinecraftDeckControls()
+    }
 }
 
 enum DeckTileSize: String, Codable, CaseIterable, Identifiable {
@@ -431,8 +477,62 @@ enum MinecraftCommandBatch {
         return commands
     }
 
-    static func isChatKey(_ value: String) -> Bool {
-        value.utf8.count == 1 && "abcdefghijklmnopqrstuvwxyz0123456789".contains(value.lowercased())
+}
+
+struct MinecraftDeckKey: Codable, Equatable {
+    var name: String
+    var code: UInt16?
+
+    static let namedKeys = Array("abcdefghijklmnopqrstuvwxyz0123456789").map(String.init)
+        + ["return", "enter", "tab", "space", "backspace", "delete", "left", "right", "up", "down",
+           "home", "end", "pageup", "pagedown", "minus", "equal", "comma", "period", "slash"]
+        + (1...12).map { "f\($0)" }
+
+    var valid: Bool {
+        if let code {
+            return code <= 127 && !name.isEmpty && name.count <= 24
+                && name.rangeOfCharacter(from: .controlCharacters) == nil
+        }
+        return Self.namedKeys.contains(name.lowercased())
+    }
+
+    var title: String {
+        switch name.lowercased() {
+        case "space": return "Leertaste"
+        case "return": return "Return"
+        case "enter": return "Enter (Ziffernblock)"
+        case "tab": return "Tab"
+        case "backspace": return "⌫"
+        case "delete": return "⌦"
+        case "left": return "←"
+        case "right": return "→"
+        case "up": return "↑"
+        case "down": return "↓"
+        case "home": return "Pos1"
+        case "end": return "Ende"
+        case "pageup": return "Bild ↑"
+        case "pagedown": return "Bild ↓"
+        case "minus": return "−"
+        case "equal": return "="
+        case "comma": return ","
+        case "period": return "."
+        case "slash": return "/"
+        default: return name.uppercased()
+        }
+    }
+}
+
+struct MinecraftDeckControls: Codable, Equatable {
+    var chatKey = MinecraftDeckKey(name: "t")
+    var submitKey = MinecraftDeckKey(name: "return")
+    var chatDelay = 0.15
+    var interval = 0.5
+
+    static let chatDelays: [Double] = [0.15, 0.25, 0.4, 0.65, 1, 1.5]
+    static let intervals: [Double] = [0.25, 0.5, 1, 2, 4]
+
+    var valid: Bool {
+        chatKey.valid && submitKey.valid && (0.10...2).contains(chatDelay) && (0.25...4).contains(interval)
     }
 }
 

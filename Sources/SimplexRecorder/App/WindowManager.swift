@@ -49,6 +49,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
     private var cleanerWindow: NSWindow?
     private var deckWindow: NSWindow?
     private var pendingDeckPlacement: (screen: NSScreen, fullScreen: Bool)?
+    private var deckFrameBeforeMaximize: NSRect?
 
     private func inject<V: View>(_ view: V) -> some View {
         let state = AppState.shared
@@ -127,6 +128,24 @@ final class WindowManager: NSObject, NSWindowDelegate {
         DeckSidecar.shared.openDeck()
     }
 
+    func toggleDeckFullScreen() {
+        guard let window = deckWindow else { return }
+        if window.styleMask.contains(.fullScreen) {
+            pendingDeckPlacement = nil
+            window.toggleFullScreen(nil)
+        } else if let previous = deckFrameBeforeMaximize {
+            deckFrameBeforeMaximize = nil
+            window.setFrame(previous, display: true)
+            DeckController.shared.setDeckFullScreen(false)
+        } else if let screen = window.screen, !NSScreen.screensHaveSeparateSpaces {
+            deckFrameBeforeMaximize = window.frame
+            window.setFrame(screen.visibleFrame, display: true)
+            DeckController.shared.setDeckFullScreen(true)
+        } else {
+            window.toggleFullScreen(nil)
+        }
+    }
+
     func placeDeck(on screen: NSScreen, fullScreen: Bool) {
         let window = prepareDeck()
         if window.styleMask.contains(.fullScreen) {
@@ -138,10 +157,14 @@ final class WindowManager: NSObject, NSWindowDelegate {
         }
 
         let visible = screen.visibleFrame
-        let size = CGSize(width: min(window.frame.width, visible.width), height: min(window.frame.height, visible.height))
+        let normal = deckFrameBeforeMaximize ?? window.frame
+        let size = CGSize(width: min(normal.width, visible.width), height: min(normal.height, visible.height))
         let frame = CGRect(x: visible.midX - size.width / 2, y: visible.midY - size.height / 2,
                            width: size.width, height: size.height)
-        window.setFrame(fullScreen && !NSScreen.screensHaveSeparateSpaces ? visible : frame, display: true)
+        let maximize = fullScreen && !NSScreen.screensHaveSeparateSpaces
+        deckFrameBeforeMaximize = maximize ? frame : nil
+        window.setFrame(maximize ? visible : frame, display: true)
+        DeckController.shared.setDeckFullScreen(maximize)
         present(window)
         if fullScreen && NSScreen.screensHaveSeparateSpaces {
             window.toggleFullScreen(nil)
@@ -162,8 +185,15 @@ final class WindowManager: NSObject, NSWindowDelegate {
         return window
     }
 
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        guard (notification.object as? NSWindow) === deckWindow else { return }
+        DeckController.shared.setDeckFullScreen(true)
+    }
+
     func windowDidExitFullScreen(_ notification: Notification) {
-        guard (notification.object as? NSWindow) === deckWindow, let placement = pendingDeckPlacement else { return }
+        guard (notification.object as? NSWindow) === deckWindow else { return }
+        DeckController.shared.setDeckFullScreen(false)
+        guard let placement = pendingDeckPlacement else { return }
         pendingDeckPlacement = nil
         guard NSScreen.screens.contains(where: { $0.frame == placement.screen.frame }) else { return }
         placeDeck(on: placement.screen, fullScreen: placement.fullScreen)
@@ -214,6 +244,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         if (notification.object as? NSWindow) === deckWindow {
             pendingDeckPlacement = nil
+            DeckController.shared.setDeckFullScreen(deckFrameBeforeMaximize != nil || deckWindow?.styleMask.contains(.fullScreen) == true)
             DeckController.shared.setVisible(false)
             DeckSidecar.shared.closedDeck()
         }

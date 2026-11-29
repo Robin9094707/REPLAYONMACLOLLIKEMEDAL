@@ -10,11 +10,15 @@ struct DeckView: View {
     @State private var editMode = false
     @State private var showSettings = false
     @State private var placement: UUID?
-    private let gridPadding: CGFloat = 24
-    private let spacing: CGFloat = 12
+    @State private var toolbarRevealed = false
+    private var spacingStyle: DeckGridSpacing { deck.configuration.gridSpacing ?? .normal }
+    private var gridPadding: CGFloat { spacingStyle.inset }
+    private var spacing: CGFloat { spacingStyle.gap }
     private var density: DeckTileDensity { deck.configuration.tileDensity ?? .comfortable }
     private var palette: DeckPalette { deck.configuration.palette }
     private var animateArtwork: Bool { deck.configuration.animateArtwork ?? true }
+    private var toolbarMode: DeckToolbarMode { deck.configuration.toolbarMode ?? .shown }
+    private var showToolbar: Bool { editMode || toolbarRevealed || !toolbarMode.hides(fullScreen: deck.deckFullScreen) }
 
     private var densityBinding: Binding<DeckTileDensity> {
         Binding(get: { density }, set: { deck.configuration.tileDensity = $0 })
@@ -22,8 +26,10 @@ struct DeckView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header
-            Rectangle().fill(palette.line).frame(height: 1)
+            if showToolbar {
+                header
+                Rectangle().fill(palette.line).frame(height: 1)
+            }
             if editMode {
                 HStack {
                     Label(placement == nil
@@ -41,7 +47,9 @@ struct DeckView: View {
                 }
                 .padding(.horizontal, gridPadding).padding(.top, 12)
             }
-            grid
+            grid.safeAreaInset(edge: .bottom, spacing: 0) {
+                if !showToolbar { revealToolbar }
+            }
         }
         .foregroundStyle(palette.ink)
         .tint(palette.accent)
@@ -49,8 +57,14 @@ struct DeckView: View {
         .preferredColorScheme(palette.isLight ? .light : .dark)
         .frame(minWidth: 430, minHeight: 280)
         .onAppear { deck.setVisible(true) }
-        .onDisappear { placement = nil; deck.setVisible(false) }
+        .onDisappear {
+            toolbarRevealed = false
+            placement = nil
+            deck.setVisible(false)
+        }
         .onChange(of: editMode) { _, _ in placement = nil }
+        .onChange(of: toolbarMode) { _, _ in toolbarRevealed = false }
+        .onChange(of: deck.deckFullScreen) { _, _ in toolbarRevealed = false }
         .sheet(item: $editing) { button in DeckButtonEditor(button: button) }
         .sheet(isPresented: $showSettings) {
             VStack(alignment: .trailing) {
@@ -68,6 +82,23 @@ struct DeckView: View {
         } message: { button in
             Text("„\(button.title)“ wird auf dem Mac ausgeführt. Das iPad zeigt den Fortschritt.")
         }
+    }
+
+    private var revealToolbar: some View {
+        Button {
+            toolbarRevealed = true
+        } label: {
+            Label("Deck-Leiste einblenden", systemImage: "rectangle.topthird.inset.filled")
+                .labelStyle(.iconOnly).frame(width: 38, height: 30)
+        }
+        .buttonStyle(.borderless)
+        .foregroundStyle(palette.ink)
+        .background(palette.surface, in: RoundedRectangle(cornerRadius: min(palette.radius, 8)))
+        .keyboardShortcut("d", modifiers: [.command, .shift])
+        .help("Deck-Leiste einblenden (⇧⌘D)")
+        .padding(.trailing, max(12, gridPadding))
+        .padding(.bottom, 8)
+        .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
     private var grid: some View {
@@ -185,6 +216,23 @@ struct DeckView: View {
             }
             .menuIndicator(.hidden).fixedSize()
             .help("Theme auswählen")
+            Button {
+                WindowManager.shared.toggleDeckFullScreen()
+            } label: {
+                Label(deck.deckFullScreen ? "Vollbild verlassen" : "Vollbild",
+                      systemImage: deck.deckFullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                    .labelStyle(.iconOnly)
+            }
+            .help(deck.deckFullScreen ? "Vollbild verlassen" : "Vollbild")
+            Button {
+                editMode = false
+                if !toolbarMode.hides(fullScreen: deck.deckFullScreen) { deck.configuration.toolbarMode = .hidden }
+                toolbarRevealed = false
+            } label: {
+                Label("Deck-Leiste ausblenden", systemImage: "rectangle.topthird.inset.filled").labelStyle(.iconOnly)
+            }
+            .keyboardShortcut("d", modifiers: [.command, .shift])
+            .help("Deck-Leiste ausblenden (⇧⌘D)")
             Button { showSettings = true } label: {
                 Label("Deck-Einstellungen", systemImage: "slider.horizontal.3").labelStyle(.iconOnly)
             }
@@ -405,6 +453,35 @@ struct DeckSettingsView: View {
                 )) {
                     ForEach(DeckTileDensity.allCases) { density in Text(density.title).tag(density) }
                 }
+                Picker("Kachelabstände", selection: Binding(
+                    get: { deck.configuration.gridSpacing ?? .normal },
+                    set: { deck.configuration.gridSpacing = $0 }
+                )) {
+                    ForEach(DeckGridSpacing.allCases) { spacing in Text(spacing.title).tag(spacing) }
+                }
+                Picker("Deck-Leiste", selection: Binding(
+                    get: { deck.configuration.toolbarMode ?? .shown },
+                    set: { deck.configuration.toolbarMode = $0 }
+                )) {
+                    ForEach(DeckToolbarMode.allCases) { mode in Text(mode.title).tag(mode) }
+                }
+            }
+            Section("Minecraft-Befehle") {
+                MinecraftDeckControlFields(controls: Binding(
+                    get: { deck.configuration.minecraftDefaults },
+                    set: { deck.configuration.minecraftControls = $0 }
+                ))
+                Button("Minecraft-Standard wiederherstellen", systemImage: "arrow.counterclockwise") {
+                    deck.configuration.minecraftControls = nil
+                }
+                .disabled(deck.configuration.minecraftControls == nil)
+                if GameWindowAssistant.isTrusted {
+                    Label("Bedienungshilfen erlaubt", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                } else {
+                    Button("Bedienungshilfen erlauben") { GameWindowAssistant.requestTrust() }
+                }
+                Text("Diese Einstellungen gelten für Minecraft-Makros. Einzelne Schritte können sie überschreiben.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Section("Apple Sidecar") {
                 HStack {
@@ -432,13 +509,6 @@ struct DeckSettingsView: View {
                     Spacer()
                     Button("Verbinden & Deck öffnen", systemImage: "ipad.landscape") { sidecar.connectNow() }
                         .disabled(sidecar.deviceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-            Section("Minecraft-Befehle") {
-                if GameWindowAssistant.isTrusted {
-                    Label("Bedienungshilfen erlaubt", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-                } else {
-                    Button("Bedienungshilfen erlauben") { GameWindowAssistant.requestTrust() }
                 }
             }
             Section("Simplex Remote") {
@@ -559,8 +629,7 @@ private struct DeckButtonEditor: View {
                                     .onChange(of: step.action) { _, action in
                                         step.value = action == .wait ? "1" : ""
                                         step.scriptArguments = nil
-                                        step.minecraftChatKey = nil
-                                        step.minecraftInterval = nil
+                                        step.resetMinecraftControls()
                                     }
                                     Spacer()
                                     Button("Nach oben", systemImage: "chevron.up") { move(step.id, by: -1) }.labelStyle(.iconOnly)
@@ -855,20 +924,15 @@ private struct DeckButtonEditor: View {
                 .accessibilityLabel("Minecraft-Befehle")
             Text("Ein Befehl pro Zeile, zum Beispiel /list. Öffne vor dem Start eine Welt oder einen Server.")
                 .font(.caption).foregroundStyle(.secondary)
-            HStack {
-                TextField("Chat-Taste", text: Binding(
-                    get: { step.wrappedValue.minecraftChatKey ?? "t" },
-                    set: { step.wrappedValue.minecraftChatKey = $0 }
+            let defaults = deck.configuration.minecraftDefaults
+            let controls = step.wrappedValue.minecraftControls(defaults: defaults)
+            DisclosureGroup("Steuerung · Chat: \(controls.chatKey.title)") {
+                MinecraftDeckControlFields(controls: Binding(
+                    get: { step.wrappedValue.minecraftControls(defaults: defaults) },
+                    set: { step.wrappedValue.updateMinecraftControls($0, defaults: defaults) }
                 ))
-                Picker("Pause zwischen Befehlen", selection: Binding(
-                    get: { step.wrappedValue.minecraftInterval ?? 0.5 },
-                    set: { step.wrappedValue.minecraftInterval = $0 }
-                )) {
-                    Text("0,25 s").tag(0.25)
-                    Text("0,5 s").tag(0.5)
-                    Text("1 s").tag(1.0)
-                    Text("2 s").tag(2.0)
-                    Text("4 s").tag(4.0)
+                if step.wrappedValue.hasCustomMinecraftControls {
+                    Button("Deck-Standard verwenden") { step.wrappedValue.resetMinecraftControls() }
                 }
             }
         case .link: TextField("https://", text: step.value)

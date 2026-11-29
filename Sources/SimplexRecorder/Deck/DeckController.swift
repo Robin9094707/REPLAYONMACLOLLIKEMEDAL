@@ -24,6 +24,7 @@ final class DeckController: ObservableObject {
     @Published private(set) var runs: [UUID: Run] = [:]
     @Published private(set) var shareRequest: DeckButton?
     @Published private(set) var widgetRequests: [UUID: Int] = [:]
+    @Published private(set) var deckFullScreen = false
     private var scriptResults: [UUID: (DeckScriptDefinition, DeckScriptEngine.Output)] = [:]
 
     struct Reading {
@@ -66,6 +67,10 @@ final class DeckController: ObservableObject {
         if visible { refreshServers() }
         updateWidgetSampling()
         maintain()
+    }
+
+    func setDeckFullScreen(_ value: Bool) {
+        if deckFullScreen != value { deckFullScreen = value }
     }
 
     private func updateWidgetSampling() {
@@ -377,6 +382,7 @@ final class DeckController: ObservableObject {
         guard button.valid, !button.isArtworkOnly, runs[button.id]?.running != true else { return }
         let id = UUID()
         let total = button.steps.count
+        let minecraftDefaults = configuration.minecraftDefaults
         runs[button.id] = Run(id: id, text: "Startet …", running: true)
         if share && remoteConnected && remoteAllowed {
             let screen = configuration.shareScreen && !RemoteAgent.shared.streaming && Permissions.hasScreenRecording
@@ -403,7 +409,7 @@ final class DeckController: ObservableObject {
                 for (index, step) in button.steps.enumerated() {
                     runs[button.id]?.text = total > 1 ? "\(index + 1)/\(total) · \(step.action.title)" : step.action.title
                     publish()
-                    try await perform(step)
+                    try await perform(step, minecraftDefaults: minecraftDefaults)
                 }
                 let text = button.steps.allSatisfy { $0.action == .minecraft } ? "Befehle gesendet" : "Ausgeführt"
                 runs[button.id] = Run(id: id, text: text, running: false)
@@ -417,7 +423,7 @@ final class DeckController: ObservableObject {
 
     private struct StepError: Error { let message: String }
 
-    private func perform(_ step: DeckStep) async throws {
+    private func perform(_ step: DeckStep, minecraftDefaults: MinecraftDeckControls) async throws {
         let input = step.input
         switch step.action {
         case .app:
@@ -462,7 +468,7 @@ final class DeckController: ObservableObject {
             try await process(URL(fileURLWithPath: "/bin/zsh"), arguments: ["-c", input],
                               directory: FileManager.default.homeDirectoryForCurrentUser)
         case .minecraft:
-            try await MinecraftDeckRunner.shared.run(step)
+            try await MinecraftDeckRunner.shared.run(step, defaults: minecraftDefaults)
         case .shortcut:
             try await process(URL(fileURLWithPath: "/usr/bin/shortcuts"), arguments: ["run", input])
         case .wait:

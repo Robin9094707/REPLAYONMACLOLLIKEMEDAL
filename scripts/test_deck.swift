@@ -24,6 +24,7 @@ enum DeckSmokeTest {
         let migrated = try JSONDecoder().decode(DeckConfiguration.self, from: Data(legacy.utf8))
         precondition(migrated.buttons.first?.tileSize == .standard && migrated.buttons.first?.valid == true)
         precondition(migrated.ipadEnabled && migrated.tileDensity == nil)
+        try verifyMinecraftControls(migrated)
         try verifyGridInput(migrated)
         let tiles = [DeckTileSize.wide, .standard, .wide, .standard, .standard].map {
             DeckButton(title: "Kachel", size: $0)
@@ -51,7 +52,7 @@ enum DeckSmokeTest {
         precondition(MinecraftCommandBatch.commands("/\n") == nil)
         precondition(MinecraftCommandBatch.commands(String(repeating: "a", count: 256)) == nil)
         precondition(MinecraftCommandBatch.commands(Array(repeating: "/list", count: 33).joined(separator: "\n")) == nil)
-        precondition(MinecraftCommandBatch.isChatKey("T") && !MinecraftCommandBatch.isChatKey(""))
+        precondition(MinecraftDeckKey(name: "T").valid && !MinecraftDeckKey(name: "").valid)
         precondition(!DeckButton(title: "Minecraft", steps: [DeckStep(action: .minecraft, value: "/list")]).remoteAllowed)
         precondition(DeckButton(title: "Uhr", steps: [], size: .wide, widget: .clock).valid)
         precondition(DeckWidget.allCases.allSatisfy { DeckButton.symbols.contains($0.symbol) })
@@ -113,6 +114,38 @@ enum DeckSmokeTest {
             } catch MinecraftStatusPacket.Problem.invalidPacket {}
         }
         print("Simplex Deck smoke tests passed")
+    }
+
+    private static func verifyMinecraftControls(_ legacy: DeckConfiguration) throws {
+        precondition(legacy.minecraftDefaults == MinecraftDeckControls())
+        let physicalE = MinecraftDeckKey(name: "E", code: 14)
+        var settings = legacy
+        settings.minecraftControls = MinecraftDeckControls(chatKey: physicalE, chatDelay: 0.4, interval: 1)
+        settings.toolbarMode = .hideInFullScreen
+        settings.gridSpacing = .tight
+        let encoded = try JSONEncoder().encode(settings)
+        let decoded = try JSONDecoder().decode(DeckConfiguration.self, from: encoded)
+        precondition(decoded.minecraftDefaults.chatKey == physicalE && decoded.minecraftDefaults.chatDelay == 0.4)
+        precondition(decoded.gridSpacing == .tight)
+        precondition(decoded.toolbarMode?.hides(fullScreen: true) == true)
+        precondition(decoded.toolbarMode?.hides(fullScreen: false) == false)
+        precondition(DeckToolbarMode.hidden.hides(fullScreen: false) && !DeckToolbarMode.shown.hides(fullScreen: true))
+        let legacyStep = #"{"id":"31FA60E1-C170-472E-B18E-2975817BAC43","action":"minecraft","value":"/list","minecraftChatKey":"T","minecraftInterval":0.5}"#
+        var step = try JSONDecoder().decode(DeckStep.self, from: Data(legacyStep.utf8))
+        let defaults = decoded.minecraftDefaults
+        precondition(step.minecraftControls(defaults: defaults).chatKey.name == "T")
+        precondition(step.minecraftControls(defaults: defaults).interval == 0.5)
+        step.resetMinecraftControls()
+        precondition(!step.hasCustomMinecraftControls && step.minecraftControls(defaults: defaults) == defaults)
+        var changed = defaults
+        changed.submitKey = MinecraftDeckKey(name: "enter")
+        step.updateMinecraftControls(changed, defaults: defaults)
+        precondition(step.customMinecraftChatKey == nil && step.minecraftSubmitKey == changed.submitKey)
+        precondition(step.minecraftControls(defaults: .init()).chatKey.name == "t")
+        precondition(step.minecraftControls(defaults: defaults).valid)
+        precondition(!MinecraftDeckKey(name: "E", code: 128).valid)
+        step.minecraftChatDelay = 0
+        precondition(!DeckButton(title: "Makro", steps: [step]).valid)
     }
 
     @MainActor

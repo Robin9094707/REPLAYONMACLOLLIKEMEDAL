@@ -151,6 +151,10 @@ final class InputInjector {
 
     func pressKey(_ name: String, modifiers: [String], to pid: pid_t? = nil) {
         guard let code = Self.keyCodes[name.lowercased()] else { return }
+        pressKey(code: CGKeyCode(code), modifiers: modifiers, to: pid)
+    }
+
+    func pressKey(code: CGKeyCode, modifiers: [String] = [], to pid: pid_t? = nil) {
         var flags = CGEventFlags()
         for m in modifiers {
             switch m {
@@ -163,7 +167,7 @@ final class InputInjector {
             }
         }
         for down in [true, false] {
-            guard let event = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(code), keyDown: down) else { continue }
+            guard let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down) else { continue }
             event.flags = flags
             postKey(event, to: pid)
         }
