@@ -100,10 +100,12 @@ final class DeckController: ObservableObject {
         }
     }
 
-    func resolveSharing(share: Bool) {
-        guard let button = shareRequest else { return }
-        shareRequest = nil
-        run(button, share: share)
+    func dismissShareRequest() { shareRequest = nil }
+
+    func resolveSharing(_ button: DeckButton, share: Bool) {
+        dismissShareRequest()
+        guard let current = configuration.buttons.first(where: { $0.id == button.id }), !current.serverStatus else { return }
+        run(current, share: share)
     }
 
     // Only Mac-configured button IDs can be invoked. Paths, arguments and scripts stay on the Mac.
@@ -138,22 +140,76 @@ final class DeckController: ObservableObject {
                   let run = (message["run"] as? String).flatMap(UUID.init(uuidString:)),
                   pendingPreviews[run] == client else { return }
             pendingPreviews[run] = nil
-        case "deckRun":
-            guard var peer = peers[client], peer.isReachable(at: uptime), peer.visible,
-                  let token = (message["token"] as? String).flatMap(UUID.init(uuidString:)),
-                  let request = (message["request"] as? String).flatMap(UUID.init(uuidString:)),
-                  peer.consume(token: token, request: request) else { return }
-            peers[client] = peer
-            guard let buttonID = (message["id"] as? String).flatMap(UUID.init(uuidString:)),
-                  let button = configuration.buttons.first(where: { $0.id == buttonID }) else { return }
-            if button.serverStatus {
+        case "deckRun", "deckSave", "deckMove", "deckRemove":
+            guard consumeRequest(message, from: client) else { return }
+            let buttonID = (message["id"] as? String).flatMap(UUID.init(uuidString:))
+            if type == "deckRun", let button = configuration.buttons.first(where: { $0.id == buttonID }), button.serverStatus {
                 refresh(button, force: true)
-            } else if !InputInjector.isScreenLocked && button.remoteAllowed {
-                run(button, share: false)
+            } else if !InputInjector.isScreenLocked {
+                switch type {
+                case "deckRun":
+                    if let button = configuration.buttons.first(where: { $0.id == buttonID }), button.remoteAllowed {
+                        run(button, share: false)
+                    }
+                case "deckSave": saveFromIPad(message, buttonID: buttonID)
+                case "deckMove":
+                    if let buttonID, let offset = message["offset"] as? Int, [-1, 1].contains(offset) {
+                        move(buttonID, by: offset)
+                    }
+                case "deckRemove":
+                    if let buttonID { remove(buttonID) }
+                default: break
+                }
             }
             sendSnapshot(to: client)
         default: break
         }
+    }
+
+    private func consumeRequest(_ message: [String: Any], from client: UUID) -> Bool {
+        guard var peer = peers[client], peer.isReachable(at: uptime), peer.visible,
+              let token = (message["token"] as? String).flatMap(UUID.init(uuidString:)),
+              let request = (message["request"] as? String).flatMap(UUID.init(uuidString:)),
+              peer.consume(token: token, request: request) else { return false }
+        peers[client] = peer
+        return true
+    }
+
+    private func saveFromIPad(_ message: [String: Any], buttonID: UUID?) {
+        guard let title = (message["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !title.isEmpty, let symbol = message["symbol"] as? String, DeckButton.symbols.contains(symbol),
+              let color = (message["color"] as? String).flatMap(DeckColor.init(rawValue:)) else { return }
+        var button: DeckButton
+        if message["id"] != nil {
+            guard let existing = configuration.buttons.first(where: { $0.id == buttonID }) else { return }
+            button = existing
+        } else {
+            guard configuration.buttons.count < Self.buttonLimit else { return }
+            let value = message["value"] as? String ?? ""
+            guard value.utf8.count <= 2048 else { return }
+            switch message["preset"] as? String {
+            case "server":
+                button = DeckButton(serverStatus: true, steps: [])
+            case "prism":
+                guard !value.contains("/"), !value.contains("\\"),
+                      value.rangeOfCharacter(from: .controlCharacters) == nil else { return }
+                button = DeckButton(steps: [DeckStep(action: .prism, value: value)])
+            case "link": button = DeckButton(steps: [DeckStep(action: .link, value: value)])
+            case "clip": button = DeckButton(steps: [DeckStep(action: .clip)])
+            case "screenshot": button = DeckButton(steps: [DeckStep(action: .screenshot)])
+            case "pause": button = DeckButton(steps: [DeckStep(action: .pause)])
+            case "copy":
+                guard let source = UUID(uuidString: value), let template = configuration.buttons.first(where: { $0.id == source })
+                else { return }
+                button = template
+                button.id = UUID()
+            default: return
+            }
+        }
+        button.title = String(title.prefix(48))
+        button.symbol = symbol
+        button.color = color
+        save(button)
     }
 
     func connectionReset() {

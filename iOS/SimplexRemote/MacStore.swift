@@ -422,10 +422,16 @@ final class MacStore: ObservableObject {
         send(["t": "deckHello", "client": deckClient, "visible": deckMac?.id == available.id], to: available)
     }
 
-    func runDeckTile(_ id: String, on mac: PairedMac) -> Bool {
+    @discardableResult
+    func sendDeckCommand(_ type: String, fields: [String: Any], to mac: PairedMac) -> Bool {
         guard deckForeground, deckMac?.id == mac.id, isOnline(mac), serverState(for: mac) == .connected,
               let token = deckStates[mac.id]?.token else { return false }
-        send(["t": "deckRun", "client": deckClient, "token": token, "id": id, "request": UUID().uuidString], to: mac)
+        var command = fields
+        command["t"] = type
+        command["client"] = deckClient
+        command["token"] = token
+        command["request"] = UUID().uuidString
+        send(command, to: mac)
         return true
     }
 

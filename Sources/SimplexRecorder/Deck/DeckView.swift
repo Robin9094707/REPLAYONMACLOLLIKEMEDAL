@@ -42,10 +42,11 @@ struct DeckView: View {
         }
         .alert("Makro auf dem iPad anzeigen?", isPresented: Binding(
             get: { deck.shareRequest != nil },
-            set: { if !$0 { deck.resolveSharing(share: false) } }
-        ), presenting: deck.shareRequest) { _ in
-            Button("Am Mac starten") { deck.resolveSharing(share: false) }
-            Button("Starten & teilen") { deck.resolveSharing(share: true) }
+            set: { if !$0 { deck.dismissShareRequest() } }
+        ), presenting: deck.shareRequest) { button in
+            Button("Am Mac starten") { deck.resolveSharing(button, share: false) }
+            Button("Starten & teilen") { deck.resolveSharing(button, share: true) }
+            Button("Abbrechen", role: .cancel) { deck.dismissShareRequest() }
         } message: { button in
             Text("„\(button.title)“ wird auf dem Mac ausgeführt. Das iPad zeigt den Fortschritt.")
         }

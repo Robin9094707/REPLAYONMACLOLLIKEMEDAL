@@ -1,7 +1,8 @@
 import Foundation
 import Network
 
-final class MinecraftStatusQuery {
+// After construction, the connection and all mutable state are confined to the status queue.
+final class MinecraftStatusQuery: @unchecked Sendable {
     private static let queue = DispatchQueue(label: "com.simplex.recorder.minecraft-status")
     private let connection: NWConnection
     private let request: Data

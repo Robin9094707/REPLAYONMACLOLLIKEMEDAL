@@ -62,6 +62,8 @@ struct DeckRemoteView: View {
     @State private var preview: RemoteSession?
     @State private var pending: [String: UUID] = [:]
     @State private var didWait = false
+    @State private var editing: RemoteDeckDraft?
+    @State private var removing: RemoteDeckTile?
 
     private var status: RemoteDeckState? { store.deckStates[mac.id] }
     private var online: Bool { store.isOnline(mac) && store.serverState(for: mac) == .connected }
@@ -94,6 +96,18 @@ struct DeckRemoteView: View {
                                     Color(red: 0.045, green: 0.06, blue: 0.09)],
                            startPoint: .topLeading, endPoint: .bottomTrailing)
                 .ignoresSafeArea()
+        }
+        .sheet(item: $editing) { draft in
+            RemoteDeckEditor(draft: draft, tiles: status?.tiles ?? []) { fields in
+                store.sendDeckCommand("deckSave", fields: fields, to: mac)
+            }
+        }
+        .confirmationDialog("Taste entfernen?", isPresented: Binding(
+            get: { removing != nil }, set: { if !$0 { removing = nil } }
+        ), presenting: removing) { tile in
+            Button("„\(tile.title)“ entfernen", role: .destructive) {
+                store.sendDeckCommand("deckRemove", fields: ["id": tile.id], to: mac)
+            }
         }
         .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
         .onDisappear {
@@ -140,6 +154,12 @@ struct DeckRemoteView: View {
                 }
             }
             Spacer()
+            Button { editing = RemoteDeckDraft() } label: {
+                Image(systemName: "plus").font(.title3.weight(.semibold)).frame(width: 48, height: 48)
+            }
+            .glass(in: Circle(), tint: .cyan, interactive: true)
+            .accessibilityLabel("Taste hinzufügen")
+            .disabled(!online || status?.enabled != true || status?.locked == true || (status?.tiles.count ?? 0) >= 96)
             Button {
                 store.deckPreviewRun = nil
                 if preview == nil { openPreview() } else { closePreview() }
@@ -171,17 +191,29 @@ struct DeckRemoteView: View {
             }
             if status.tiles.isEmpty {
                 ContentUnavailableView("Keine Tasten", systemImage: "square.grid.3x3",
-                                       description: Text("Tasten legst du in Simplex Deck am Mac an."))
+                                       description: Text("Tippe oben auf +, um eine Taste anzulegen."))
             } else {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 136), spacing: 13)], spacing: 13) {
-                    ForEach(status.tiles) { tile in
-                        if tile.enabled && (!status.locked || tile.server) {
-                            Button { run(tile) } label: { tileLabel(tile) }
-                                .buttonStyle(DeckPressStyle())
-                                .disabled(tile.running || pending[tile.id] != nil)
-                        } else {
-                            tileLabel(tile).opacity(0.55)
-                                .accessibilityHint("Diese Taste ist am Mac verfügbar")
+                    ForEach(Array(status.tiles.enumerated()), id: \.element.id) { index, tile in
+                        Group {
+                            if tile.enabled && (!status.locked || tile.server) {
+                                Button { run(tile) } label: { tileLabel(tile) }
+                                    .buttonStyle(DeckPressStyle())
+                                    .disabled(tile.running || pending[tile.id] != nil)
+                            } else {
+                                tileLabel(tile).opacity(0.55)
+                                    .accessibilityHint("Diese Taste ist am Mac verfügbar")
+                            }
+                        }
+                        .contextMenu {
+                            if !status.locked {
+                                Button("Bearbeiten", systemImage: "pencil") { editing = RemoteDeckDraft(tile: tile) }
+                                Button("Nach vorne", systemImage: "arrow.left") { move(tile, by: -1) }.disabled(index == 0)
+                                Button("Nach hinten", systemImage: "arrow.right") { move(tile, by: 1) }
+                                    .disabled(index + 1 == status.tiles.count)
+                                Button("Entfernen", systemImage: "trash", role: .destructive) { removing = tile }
+                                    .disabled(tile.running)
+                            }
                         }
                     }
                 }
@@ -244,7 +276,7 @@ struct DeckRemoteView: View {
     }
 
     private func run(_ tile: RemoteDeckTile) {
-        guard store.runDeckTile(tile.id, on: mac) else { return }
+        guard store.sendDeckCommand("deckRun", fields: ["id": tile.id], to: mac) else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         let event = UUID()
         pending[tile.id] = event
@@ -252,6 +284,10 @@ struct DeckRemoteView: View {
             try? await Task.sleep(for: .milliseconds(750))
             if pending[tile.id] == event { pending[tile.id] = nil }
         }
+    }
+
+    private func move(_ tile: RemoteDeckTile, by offset: Int) {
+        store.sendDeckCommand("deckMove", fields: ["id": tile.id, "offset": offset], to: mac)
     }
 
     private func reportReady() {
@@ -299,6 +335,166 @@ private struct DeckPreview: View {
         .accessibilityLabel("Live-Vorschau des Mac-Bildschirms")
         .onChange(of: session.connecting, initial: true) { _, connecting in
             if !connecting { ready() }
+        }
+    }
+}
+
+private struct RemoteDeckDraft: Identifiable {
+    enum Preset: String, CaseIterable, Identifiable {
+        case server, prism, link, clip, screenshot, pause, copy
+
+        var id: Self { self }
+        var title: String {
+            switch self {
+            case .server: return "Simplex SMP · Spielerstatus"
+            case .prism: return "Prism-Instanz starten"
+            case .link: return "Webseite öffnen"
+            case .clip: return "Replay speichern"
+            case .screenshot: return "Screenshot"
+            case .pause: return "Clipping umschalten"
+            case .copy: return "Vorhandene Taste kopieren"
+            }
+        }
+    }
+
+    let id = UUID()
+    var tileID: String?
+    var title = "Simplex SMP"
+    var symbol = "person.2.fill"
+    var color = "green"
+    var preset: Preset = .server
+    var value = ""
+
+    init() {}
+
+    init(tile: RemoteDeckTile) {
+        tileID = tile.id
+        title = tile.title
+        symbol = tile.symbol
+        color = tile.color
+    }
+
+    var valid: Bool {
+        guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        if tileID != nil { return true }
+        let input = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard input.utf8.count <= 2048 else { return false }
+        switch preset {
+        case .prism:
+            return !input.isEmpty && !input.hasPrefix("-") && !input.contains("/") && !input.contains("\\")
+                && input.rangeOfCharacter(from: .controlCharacters) == nil
+        case .link:
+            guard let url = URL(string: input), let scheme = url.scheme?.lowercased() else { return false }
+            return ["http", "https"].contains(scheme) && url.host != nil
+        case .copy: return UUID(uuidString: input) != nil
+        case .server, .clip, .screenshot, .pause: return true
+        }
+    }
+
+    var fields: [String: Any] {
+        var data: [String: Any] = ["title": title, "symbol": symbol, "color": color,
+                                    "preset": preset.rawValue, "value": value.trimmingCharacters(in: .whitespacesAndNewlines)]
+        data["id"] = tileID
+        return data
+    }
+
+    mutating func pick(_ preset: Preset) {
+        value = ""
+        switch preset {
+        case .server: title = "Simplex SMP"; symbol = "person.2.fill"; color = "green"
+        case .prism: title = "Minecraft starten"; symbol = "gamecontroller.fill"; color = "green"
+        case .link: title = "Webseite öffnen"; symbol = "link"; color = "blue"
+        case .clip: title = "Replay speichern"; symbol = "film.fill"; color = "purple"
+        case .screenshot: title = "Screenshot"; symbol = "camera.fill"; color = "blue"
+        case .pause: title = "Clipping umschalten"; symbol = "timer"; color = "orange"
+        case .copy: title = ""; symbol = "square.stack.fill"; color = "purple"
+        }
+    }
+}
+
+private struct RemoteDeckEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft: RemoteDeckDraft
+    @State private var sendFailed = false
+    let tiles: [RemoteDeckTile]
+    let save: ([String: Any]) -> Bool
+
+    private let symbols = [
+        "bolt.fill", "play.fill", "gamecontroller.fill", "person.2.fill", "terminal.fill",
+        "app.fill", "link", "film.fill", "camera.fill", "music.note", "folder.fill",
+        "headphones", "mic.fill", "timer", "sparkles", "house.fill", "globe", "square.stack.fill"
+    ]
+    private let colors = ["blue", "purple", "green", "orange", "pink", "gray"]
+    private let colorNames = ["blue": "Blau", "purple": "Violett", "green": "Grün",
+                              "orange": "Orange", "pink": "Pink", "gray": "Grau"]
+
+    init(draft: RemoteDeckDraft, tiles: [RemoteDeckTile], save: @escaping ([String: Any]) -> Bool) {
+        _draft = State(initialValue: draft)
+        self.tiles = tiles
+        self.save = save
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if draft.tileID == nil {
+                    Section {
+                        Picker("Funktion", selection: $draft.preset) {
+                            ForEach(RemoteDeckDraft.Preset.allCases) { preset in
+                                Text(preset.title).tag(preset)
+                            }
+                        }
+                        .onChange(of: draft.preset) { _, preset in draft.pick(preset) }
+                        presetInput
+                    } footer: {
+                        Text("Eigene Skripte und mehrstufige Makros richtest du am Mac ein. Hier kannst du sie als vorhandene Taste übernehmen.")
+                    }
+                }
+                Section("Aussehen") {
+                    TextField("Tastenname", text: $draft.title)
+                    Picker("Symbol", selection: $draft.symbol) {
+                        ForEach(symbols, id: \.self) { symbol in Label(symbol, systemImage: symbol).tag(symbol) }
+                    }
+                    Picker("Farbe", selection: $draft.color) {
+                        ForEach(colors, id: \.self) { color in Text(colorNames[color] ?? color).tag(color) }
+                    }
+                }
+            }
+            .navigationTitle(draft.tileID == nil ? "Taste hinzufügen" : "Taste bearbeiten")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Abbrechen") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Sichern") {
+                        if save(draft.fields) { dismiss() } else { sendFailed = true }
+                    }.disabled(!draft.valid)
+                }
+            }
+            .alert("Mac nicht erreichbar", isPresented: $sendFailed) { Button("OK", role: .cancel) {} }
+        }
+    }
+
+    @ViewBuilder
+    private var presetInput: some View {
+        switch draft.preset {
+        case .prism:
+            TextField("Ordnername der Prism-Instanz", text: $draft.value)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+        case .link:
+            TextField("https://", text: $draft.value)
+                .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+        case .copy:
+            Picker("Vorlage", selection: $draft.value) {
+                Text("Auswählen").tag("")
+                ForEach(tiles) { tile in Label(tile.title, systemImage: tile.symbol).tag(tile.id) }
+            }
+            .onChange(of: draft.value) { _, id in
+                guard let tile = tiles.first(where: { $0.id == id }) else { return }
+                draft.title = tile.title + " (Kopie)"
+                draft.symbol = tile.symbol
+                draft.color = tile.color
+            }
+        case .server, .clip, .screenshot, .pause: EmptyView()
         }
     }
 }
