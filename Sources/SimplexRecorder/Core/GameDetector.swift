@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import ApplicationServices
 
 struct DetectedGame: Equatable, Identifiable {
     let pid: pid_t
@@ -212,6 +213,38 @@ final class GameDetector: ObservableObject {
 
         if isGameCategory(app) { return "App-Kategorie „Spiele“" }
         return nil
+    }
+
+    /// Resolves the Java game process independently of recording rules and the launcher.
+    func minecraftApplication() -> NSRunningApplication? {
+        let windows = Self.collectWindows()
+        let candidates = NSWorkspace.shared.runningApplications.filter { app in
+            guard !app.isTerminated, isJavaLike(app),
+                  !Self.ignoredBundleIDs.contains(app.bundleIdentifier ?? ""),
+                  app.bundleIdentifier?.localizedCaseInsensitiveContains("launcher") != true,
+                  app.localizedName?.localizedCaseInsensitiveContains("launcher") != true,
+                  windows[app.processIdentifier]?.hasGameSizedWindow == true else { return false }
+            let titles = windows[app.processIdentifier]?.titles ?? []
+            if titles.contains(where: Self.isMinecraftWindowTitle) { return true }
+            let element = AXUIElementCreateApplication(app.processIdentifier)
+            AXUIElementSetMessagingTimeout(element, 0.20)
+            var values: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, kAXWindowsAttribute as CFString, &values) == .success,
+                  let axWindows = values as? [AXUIElement] else { return false }
+            return axWindows.prefix(5).contains { window in
+                var name: CFTypeRef?
+                return AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &name) == .success
+                    && (name as? String).map(Self.isMinecraftWindowTitle) == true
+            }
+        }
+        let preferredPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        return candidates.first { $0.processIdentifier == preferredPID }
+            ?? candidates.first { $0.processIdentifier == frontmostApp?.pid }
+            ?? (candidates.count == 1 ? candidates[0] : nil)
+    }
+
+    private static func isMinecraftWindowTitle(_ title: String) -> Bool {
+        title.localizedCaseInsensitiveContains("Minecraft") && !title.localizedCaseInsensitiveContains("Launcher")
     }
 
     private func isJavaLike(_ app: NSRunningApplication) -> Bool {

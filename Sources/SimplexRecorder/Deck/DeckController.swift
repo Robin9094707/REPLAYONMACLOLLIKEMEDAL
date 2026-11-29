@@ -16,6 +16,7 @@ final class DeckController: ObservableObject {
             updatePresence()
             publish()
             refreshServers()
+            updateWidgetSampling()
         }
     }
     @Published private(set) var ipadCount = 0
@@ -58,9 +59,19 @@ final class DeckController: ObservableObject {
     }
 
     func setVisible(_ visible: Bool) {
+        guard localVisible != visible else { return }
         localVisible = visible
         if visible { refreshServers() }
+        updateWidgetSampling()
         maintain()
+    }
+
+    private func updateWidgetSampling() {
+        if localVisible && configuration.buttons.contains(where: { $0.widget == .system }) {
+            SystemMonitor.shared.acquire("deck", perApp: false)
+        } else {
+            SystemMonitor.shared.release("deck")
+        }
     }
 
     func save(_ item: DeckButton) {
@@ -86,7 +97,21 @@ final class DeckController: ObservableObject {
         configuration.buttons.swapAt(from, from + offset)
     }
 
+    func move(_ id: UUID, to target: UUID) -> Bool {
+        guard id != target, let source = configuration.buttons.firstIndex(where: { $0.id == id }),
+              let destination = configuration.buttons.firstIndex(where: { $0.id == target }) else { return false }
+        var buttons = configuration.buttons
+        let button = buttons.remove(at: source)
+        buttons.insert(button, at: destination)
+        configuration.buttons = buttons
+        return true
+    }
+
     func activate(_ button: DeckButton) {
+        if let widget = button.widget {
+            activate(widget)
+            return
+        }
         if button.serverStatus {
             refresh(button, force: true)
             return
@@ -149,7 +174,7 @@ final class DeckController: ObservableObject {
                 switch type {
                 case "deckRun":
                     if let button = configuration.buttons.first(where: { $0.id == buttonID }), button.remoteAllowed {
-                        run(button, share: false)
+                        if let widget = button.widget { activate(widget) } else { run(button, share: false) }
                     }
                 case "deckSave": saveFromIPad(message, buttonID: buttonID)
                 case "deckMove":
@@ -278,6 +303,21 @@ final class DeckController: ObservableObject {
         return reading
     }
 
+    private func activate(_ widget: DeckWidget) {
+        if widget == .replay && AppState.shared.canSaveClip { AppState.shared.saveClip() }
+    }
+
+    func widgetText(_ widget: DeckWidget) -> String {
+        let app = AppState.shared
+        let system = SystemMonitor.shared.snapshot
+        switch widget {
+        case .clock: return Date.now.formatted(.dateTime.hour().minute())
+        case .system: return "CPU \(Int(system.cpuUsage * 100)) % · RAM \(Int(system.memoryFraction * 100)) %"
+        case .replay: return app.isRecording ? "\(Int(app.bufferedSeconds)) s im Puffer" : "Replay-Puffer aus"
+        case .recording: return ScreenRecorder.shared.isRecording ? "Aufnahme läuft" : "Keine Bildschirmaufnahme"
+        }
+    }
+
     private func run(_ button: DeckButton, share: Bool) {
         guard button.valid, runs[button.id]?.running != true else { return }
         let id = UUID()
@@ -312,7 +352,7 @@ final class DeckController: ObservableObject {
                 }
                 runs[button.id] = Run(id: id, text: "Ausgeführt", running: false)
             } catch {
-                let text = (error as? StepError)?.message ?? "Aktion fehlgeschlagen"
+                let text = (error as? StepError)?.message ?? (error as? LocalizedError)?.errorDescription ?? "Aktion fehlgeschlagen"
                 runs[button.id] = Run(id: id, text: text, running: false, failed: true)
             }
             publish()
@@ -359,7 +399,14 @@ final class DeckController: ObservableObject {
             default: interpreter = nil
             }
             let executable = interpreter.map(URL.init(fileURLWithPath:)) ?? file
-            try await process(executable, arguments: interpreter == nil ? [] : [file.path], directory: file.deletingLastPathComponent())
+            let arguments = (step.scriptArguments ?? "").split(whereSeparator: \.isNewline).map(String.init)
+            try await process(executable, arguments: (interpreter == nil ? [] : [file.path]) + arguments,
+                              directory: file.deletingLastPathComponent())
+        case .shell:
+            try await process(URL(fileURLWithPath: "/bin/zsh"), arguments: ["-c", input],
+                              directory: FileManager.default.homeDirectoryForCurrentUser)
+        case .minecraft:
+            try await MinecraftDeckRunner.shared.run(step)
         case .shortcut:
             try await process(URL(fileURLWithPath: "/usr/bin/shortcuts"), arguments: ["run", input])
         case .wait:
@@ -415,10 +462,12 @@ final class DeckController: ObservableObject {
             message["buttons"] = configuration.buttons.map { button -> [String: Any] in
                 var data: [String: Any] = ["id": button.id.uuidString, "title": button.title,
                                           "symbol": button.symbol, "color": button.color.rawValue,
-                                          "enabled": button.serverStatus || button.remoteAllowed,
+                                          "enabled": button.widget.map { $0.hasAction } ?? (button.serverStatus || button.remoteAllowed),
                                           "server": button.serverStatus]
                 if button.serverStatus {
                     data["text"] = reading(for: button)?.text ?? "Status wird geladen …"
+                } else if let widget = button.widget {
+                    data["text"] = widgetText(widget)
                 } else if let run = runs[button.id] {
                     data["run"] = run.id.uuidString
                     data["text"] = run.text

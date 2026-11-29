@@ -1,0 +1,61 @@
+import AppKit
+
+@MainActor
+final class MinecraftDeckRunner {
+    static let shared = MinecraftDeckRunner()
+    private let input = InputInjector()
+    private var running = false
+
+    enum Failure: LocalizedError {
+        case busy, permission, missingGame, focus, invalid
+
+        var errorDescription: String? {
+            switch self {
+            case .busy: return "Eine Minecraft-Befehlsfolge läuft bereits"
+            case .permission: return "Erlaube Simplex Suite unter „Bedienungshilfen“"
+            case .missingGame: return "Öffne eine Welt oder einen Server in Minecraft Java"
+            case .focus: return "Minecraft hat den Fokus verloren · Befehlsfolge angehalten"
+            case .invalid: return "Minecraft-Befehlsfolge ist ungültig"
+            }
+        }
+    }
+
+    func run(_ step: DeckStep) async throws {
+        guard !running else { throw Failure.busy }
+        guard GameWindowAssistant.isTrusted else { throw Failure.permission }
+        guard let commands = MinecraftCommandBatch.commands(step.input),
+              let app = AppState.shared.detector.minecraftApplication() else { throw Failure.missingGame }
+        let key = (step.minecraftChatKey ?? "t").lowercased()
+        guard MinecraftCommandBatch.isChatKey(key) else { throw Failure.invalid }
+        let interval = step.minecraftInterval ?? 0.5
+
+        running = true
+        defer { running = false }
+        let pid = app.processIdentifier
+        app.unhide()
+        app.activate(options: [.activateIgnoringOtherApps])
+        for _ in 0..<16 {
+            if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+
+        for (index, command) in commands.enumerated() {
+            try ensureFocused(pid)
+            input.pressKey(key, modifiers: [], to: pid)
+            try await Task.sleep(for: .milliseconds(150))
+            try ensureFocused(pid)
+            input.pressKey("a", modifiers: ["cmd"], to: pid)
+            input.typeText(command, to: pid)
+            try await Task.sleep(for: .milliseconds(130))
+            try ensureFocused(pid)
+            input.pressKey("return", modifiers: [], to: pid)
+            if index < commands.count - 1 { try await Task.sleep(for: .seconds(interval)) }
+        }
+    }
+
+    private func ensureFocused(_ pid: pid_t) throws {
+        guard !InputInjector.isScreenLocked, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+            throw Failure.focus
+        }
+    }
+}

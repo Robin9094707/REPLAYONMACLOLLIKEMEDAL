@@ -29,7 +29,7 @@ enum DeckColor: String, Codable, CaseIterable, Identifiable {
 }
 
 enum DeckAction: String, Codable, CaseIterable, Identifiable {
-    case app, link, prism, script, shortcut, wait, clip, screenshot, pause
+    case app, link, prism, script, shell, shortcut, minecraft, wait, clip, screenshot, pause
 
     var id: Self { self }
     var title: String {
@@ -37,8 +37,10 @@ enum DeckAction: String, Codable, CaseIterable, Identifiable {
         case .app: return "App öffnen"
         case .link: return "Webseite öffnen"
         case .prism: return "Prism-Instanz starten"
-        case .script: return "Lokales Skript starten"
+        case .script: return "Skriptdatei ausführen"
+        case .shell: return "Shell-Skript schreiben"
         case .shortcut: return "Apple-Kurzbefehl ausführen"
+        case .minecraft: return "Minecraft-Befehle ausführen"
         case .wait: return "Warten"
         case .clip: return "Replay-Clip speichern"
         case .screenshot: return "Screenshot aufnehmen"
@@ -46,11 +48,8 @@ enum DeckAction: String, Codable, CaseIterable, Identifiable {
         }
     }
 
-    var needsValue: Bool {
-        switch self {
-        case .app, .link, .prism, .script, .shortcut, .wait: return true
-        case .clip, .screenshot, .pause: return false
-        }
+    var requiresRemoteApproval: Bool {
+        self == .script || self == .shell || self == .shortcut || self == .minecraft
     }
 
     func isValid(_ value: String) -> Bool {
@@ -61,6 +60,8 @@ enum DeckAction: String, Codable, CaseIterable, Identifiable {
             return ["http", "https"].contains(scheme) && url.host != nil
         case .prism, .shortcut: return !value.isEmpty && !value.hasPrefix("-")
         case .script: return value.hasPrefix("/")
+        case .shell: return !value.isEmpty && value.utf8.count <= 64_000 && !value.contains("\0")
+        case .minecraft: return MinecraftCommandBatch.commands(value) != nil
         case .wait:
             guard let duration = Double(value) else { return false }
             return (0.1...60).contains(duration)
@@ -73,6 +74,9 @@ struct DeckStep: Codable, Identifiable {
     var id = UUID()
     var action: DeckAction = .app
     var value = ""
+    var scriptArguments: String?
+    var minecraftChatKey: String?
+    var minecraftInterval: Double?
 
     var input: String { value.trimmingCharacters(in: .whitespacesAndNewlines) }
 }
@@ -93,9 +97,12 @@ struct DeckButton: Codable, Identifiable {
     var port = 25565
     var allowRemoteScripts = false
     var steps: [DeckStep] = [DeckStep()]
+    var size: DeckTileSize?
+    var widget: DeckWidget?
 
+    var tileSize: DeckTileSize { size ?? .standard }
     var serverHost: String { host.trimmingCharacters(in: .whitespacesAndNewlines) }
-    var remoteAllowed: Bool { allowRemoteScripts || !steps.contains { $0.action == .script || $0.action == .shortcut } }
+    var remoteAllowed: Bool { allowRemoteScripts || !steps.contains { $0.action.requiresRemoteApproval } }
     var valid: Bool {
         guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         if serverStatus {
@@ -103,7 +110,15 @@ struct DeckButton: Codable, Identifiable {
                 && serverHost.rangeOfCharacter(from: .whitespacesAndNewlines) == nil
                 && !serverHost.contains("/") && !serverHost.contains("@")
         }
-        return !steps.isEmpty && steps.allSatisfy { $0.action.isValid($0.input) }
+        if widget != nil { return true }
+        return !steps.isEmpty && steps.allSatisfy { step in
+            guard step.action.isValid(step.input) else { return false }
+            if step.action == .minecraft {
+                return MinecraftCommandBatch.isChatKey(step.minecraftChatKey ?? "t")
+                    && (0.25...4).contains(step.minecraftInterval ?? 0.5)
+            }
+            return true
+        }
     }
 
     static var defaults: [DeckButton] {
@@ -120,6 +135,118 @@ struct DeckConfiguration: Codable {
     var ipadEnabled = false
     var sharing = DeckSharing.ask
     var shareScreen = false
+    var tileDensity: DeckTileDensity?
+}
+
+enum DeckTileSize: String, Codable, CaseIterable, Identifiable {
+    case small, standard, wide, large
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .small: return "Klein"
+        case .standard: return "Normal"
+        case .wide: return "Breit"
+        case .large: return "Groß"
+        }
+    }
+
+    var columns: Int { self == .wide || self == .large ? 2 : 1 }
+    var height: Double {
+        switch self {
+        case .small: return 98
+        case .standard, .wide: return 134
+        case .large: return 194
+        }
+    }
+}
+
+enum DeckTileDensity: String, Codable, CaseIterable, Identifiable {
+    case compact, comfortable, touch
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .compact: return "Kompakt"
+        case .comfortable: return "Normal"
+        case .touch: return "Groß"
+        }
+    }
+
+    var columnWidth: Double {
+        switch self {
+        case .compact: return 110
+        case .comfortable: return 147
+        case .touch: return 194
+        }
+    }
+
+    var scale: Double { columnWidth / 147 }
+}
+
+enum DeckWidget: String, Codable, CaseIterable, Identifiable {
+    case clock, system, replay, recording
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .clock: return "Uhr & Datum"
+        case .system: return "CPU, RAM & Speicher"
+        case .replay: return "Replay-Puffer"
+        case .recording: return "Bildschirmaufnahme"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .clock: return "clock"
+        case .system: return "cpu"
+        case .replay: return "film"
+        case .recording: return "record.circle"
+        }
+    }
+
+    var hasAction: Bool { self == .replay }
+}
+
+enum DeckGridPlan {
+    static func rows(spans: [Int], columns: Int) -> [[Int]] {
+        guard columns > 0 else { return [] }
+        var rows: [[Int]] = []
+        var row: [Int] = []
+        var occupied = 0
+        for (index, requested) in spans.enumerated() {
+            let width = min(max(requested, 1), columns)
+            if occupied + width > columns {
+                rows.append(row)
+                row = []
+                occupied = 0
+            }
+            row.append(index)
+            occupied += width
+        }
+        if !row.isEmpty { rows.append(row) }
+        return rows
+    }
+}
+
+enum MinecraftCommandBatch {
+    static func commands(_ text: String) -> [String]? {
+        let lines = text.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard (1...32).contains(lines.count) else { return nil }
+        let commands = lines.map { $0.hasPrefix("/") ? $0 : "/" + $0 }
+        guard commands.allSatisfy({ command in
+            command.utf16.count <= 256 && command.count > 1
+                && command.rangeOfCharacter(from: .controlCharacters) == nil
+        }) else { return nil }
+        return commands
+    }
+
+    static func isChatKey(_ value: String) -> Bool {
+        value.utf8.count == 1 && "abcdefghijklmnopqrstuvwxyz0123456789".contains(value.lowercased())
+    }
 }
 
 /// Short-lived capabilities let a paired foreground iPad submit a saved action once.

@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 enum SettingsTab: Int, CaseIterable {
-    case general, recording, hotkeys, games, windows, keyboard, system, remote, storage, clips
+    case general, recording, hotkeys, games, windows, keyboard, system, remote, storage, clips, deck
 
     var title: String {
         switch self {
@@ -16,6 +16,7 @@ enum SettingsTab: Int, CaseIterable {
         case .remote: return "Remote"
         case .storage: return "Speicher"
         case .clips: return "Clips"
+        case .deck: return "Deck"
         }
     }
 
@@ -31,6 +32,7 @@ enum SettingsTab: Int, CaseIterable {
         case .remote: return "iphone.radiowaves.left.and.right"
         case .storage: return "externaldrive"
         case .clips: return "film.stack"
+        case .deck: return "square.grid.3x3.fill"
         }
     }
 }
@@ -46,6 +48,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
     private var taskManagerWindow: NSWindow?
     private var cleanerWindow: NSWindow?
     private var deckWindow: NSWindow?
+    private var pendingDeckPlacement: (screen: NSScreen, fullScreen: Bool)?
 
     private func inject<V: View>(_ view: V) -> some View {
         let state = AppState.shared
@@ -64,7 +67,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
             for item in SettingsTab.allCases {
                 let controller = NSHostingController(rootView: AnyView(inject(settingsView(for: item))))
                 controller.sizingOptions = []
-                controller.preferredContentSize = NSSize(width: 860, height: 600)
+                controller.preferredContentSize = NSSize(width: 920, height: 600)
                 let tabItem = NSTabViewItem(viewController: controller)
                 tabItem.label = item.title
                 tabItem.image = NSImage(systemSymbolName: item.symbol, accessibilityDescription: item.title)
@@ -74,7 +77,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
             window.styleMask = [.titled, .closable, .miniaturizable]
             window.toolbarStyle = .preference
             window.title = "Simplex Suite"
-            window.setContentSize(NSSize(width: 860, height: 600))
+            window.setContentSize(NSSize(width: 920, height: 600))
             window.isReleasedWhenClosed = false
             window.delegate = self
             window.center()
@@ -119,14 +122,51 @@ final class WindowManager: NSObject, NSWindowDelegate {
     }
 
     func showDeck() {
-        if deckWindow == nil {
-            deckWindow = makeToolWindow(title: "Simplex Deck", view: AnyView(DeckView()),
-                                        size: NSSize(width: 940, height: 620), autosave: "SimplexDeck")
-            deckWindow?.collectionBehavior.insert(.fullScreenPrimary)
-            deckWindow?.contentMinSize = NSSize(width: 525, height: 280)
+        let window = prepareDeck()
+        present(window)
+        DeckSidecar.shared.openDeck()
+    }
+
+    func placeDeck(on screen: NSScreen, fullScreen: Bool) {
+        let window = prepareDeck()
+        if window.styleMask.contains(.fullScreen) {
+            if window.screen?.frame != screen.frame || !fullScreen {
+                pendingDeckPlacement = (screen, fullScreen)
+                window.toggleFullScreen(nil)
+            }
+            return
         }
+
+        let visible = screen.visibleFrame
+        let size = CGSize(width: min(window.frame.width, visible.width), height: min(window.frame.height, visible.height))
+        let frame = CGRect(x: visible.midX - size.width / 2, y: visible.midY - size.height / 2,
+                           width: size.width, height: size.height)
+        window.setFrame(fullScreen && !NSScreen.screensHaveSeparateSpaces ? visible : frame, display: true)
+        present(window)
+        if fullScreen && NSScreen.screensHaveSeparateSpaces {
+            window.toggleFullScreen(nil)
+        }
+    }
+
+    private func prepareDeck() -> NSWindow {
+        if let deckWindow {
+            DeckController.shared.setVisible(true)
+            return deckWindow
+        }
+        let window = makeToolWindow(title: "Simplex Deck", view: AnyView(DeckView()),
+                                    size: NSSize(width: 940, height: 620), autosave: "SimplexDeck")
+        window.collectionBehavior.insert(.fullScreenPrimary)
+        window.contentMinSize = NSSize(width: 525, height: 280)
+        deckWindow = window
         DeckController.shared.setVisible(true)
-        present(deckWindow)
+        return window
+    }
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        guard (notification.object as? NSWindow) === deckWindow, let placement = pendingDeckPlacement else { return }
+        pendingDeckPlacement = nil
+        guard NSScreen.screens.contains(where: { $0.frame == placement.screen.frame }) else { return }
+        placeDeck(on: placement.screen, fullScreen: placement.fullScreen)
     }
 
     private func makeToolWindow(title: String, view: AnyView, size: NSSize, autosave: String) -> NSWindow {
@@ -167,11 +207,16 @@ final class WindowManager: NSObject, NSWindowDelegate {
         case .remote: RemoteSettingsView()
         case .storage: StorageSettingsView()
         case .clips: ClipsView()
+        case .deck: DeckSettingsView()
         }
     }
 
     func windowWillClose(_ notification: Notification) {
-        if (notification.object as? NSWindow) === deckWindow { DeckController.shared.setVisible(false) }
+        if (notification.object as? NSWindow) === deckWindow {
+            pendingDeckPlacement = nil
+            DeckController.shared.setVisible(false)
+            DeckSidecar.shared.closedDeck()
+        }
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(150))
             let ours = [self.settingsWindow, self.onboardingWindow, self.taskManagerWindow, self.cleanerWindow, self.deckWindow]

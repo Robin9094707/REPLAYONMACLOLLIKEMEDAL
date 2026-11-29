@@ -19,6 +19,21 @@ enum DeckSmokeTest {
         precondition(!DeckAction.wait.isValid("nan"))
         precondition(DeckAction.wait.isValid("0.5"))
 
+        let legacy = #"{"buttons":[{"id":"7CDAB8F3-0951-4D08-B87B-7548E71774AD","title":"Alt","symbol":"bolt.fill","color":"blue","serverStatus":false,"host":"simplexsmp.eu","port":25565,"allowRemoteScripts":false,"steps":[{"id":"31FA60E1-C170-472E-B18F-2975817BAC43","action":"clip","value":""}]}],"ipadEnabled":true,"sharing":"ask","shareScreen":false}"#
+        let migrated = try JSONDecoder().decode(DeckConfiguration.self, from: Data(legacy.utf8))
+        precondition(migrated.buttons.first?.tileSize == .standard && migrated.buttons.first?.valid == true)
+        precondition(migrated.ipadEnabled && migrated.tileDensity == nil)
+        precondition(DeckGridPlan.rows(spans: [2, 1, 2, 1, 1], columns: 3) == [[0, 1], [2, 3], [4]])
+        precondition(DeckGridPlan.rows(spans: [2, 1], columns: 1) == [[0], [1]])
+        precondition(MinecraftCommandBatch.commands(" list\r\n\n /say Hallo\n//set stone ") == ["/list", "/say Hallo", "//set stone"])
+        precondition(MinecraftCommandBatch.commands("/\n") == nil)
+        precondition(MinecraftCommandBatch.commands(String(repeating: "a", count: 256)) == nil)
+        precondition(MinecraftCommandBatch.commands(Array(repeating: "/list", count: 33).joined(separator: "\n")) == nil)
+        precondition(MinecraftCommandBatch.isChatKey("T") && !MinecraftCommandBatch.isChatKey(""))
+        precondition(!DeckButton(title: "Minecraft", steps: [DeckStep(action: .minecraft, value: "/list")]).remoteAllowed)
+        precondition(DeckButton(title: "Uhr", steps: [], size: .wide, widget: .clock).valid)
+        precondition(DeckAction.shell.isValid("printf 'Hallo'") && !DeckAction.shell.isValid(""))
+
         var peer = DeckPeer(lastSeen: 10, visible: true)
         let request = UUID()
         precondition(!peer.consume(token: UUID(), request: request))

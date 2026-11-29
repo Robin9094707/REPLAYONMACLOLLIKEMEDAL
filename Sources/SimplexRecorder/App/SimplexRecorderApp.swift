@@ -30,6 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         resolveSingleInstance()
 
         AppState.shared.launch()
+        DeckSidecar.shared.start()
 
         DistributedNotificationCenter.default().addObserver(
             self,

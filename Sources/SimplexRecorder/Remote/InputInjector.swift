@@ -86,21 +86,33 @@ final class InputInjector {
 
     // MARK: Keyboard
 
-    func typeText(_ text: String) {
-        // Chunks of up to 16 UTF-16 units per event.
+    func typeText(_ text: String, to pid: pid_t? = nil) {
+        if let pid {
+            // GLFW consumes inserted characters individually.
+            for scalar in text.unicodeScalars { postText(Array(String(scalar).utf16), to: pid) }
+            return
+        }
         let units = Array(text.utf16)
         var index = 0
         while index < units.count {
             let chunk = Array(units[index..<min(index + 16, units.count)])
-            index += 16
-            for down in [true, false] {
-                guard let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down) else { continue }
-                chunk.withUnsafeBufferPointer { buffer in
-                    event.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer.baseAddress)
-                }
-                event.post(tap: .cghidEventTap)
-            }
+            postText(chunk, to: nil)
+            index += chunk.count
         }
+    }
+
+    private func postText(_ units: [UInt16], to pid: pid_t?) {
+        for down in [true, false] {
+            guard let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down) else { continue }
+            units.withUnsafeBufferPointer { buffer in
+                event.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer.baseAddress)
+            }
+            postKey(event, to: pid)
+        }
+    }
+
+    private func postKey(_ event: CGEvent, to pid: pid_t?) {
+        if let pid { event.postToPid(pid) } else { event.post(tap: .cghidEventTap) }
     }
 
     static let keyCodes: [String: Int] = [
@@ -121,7 +133,7 @@ final class InputInjector {
         "period": kVK_ANSI_Period, "slash": kVK_ANSI_Slash,
     ]
 
-    func pressKey(_ name: String, modifiers: [String]) {
+    func pressKey(_ name: String, modifiers: [String], to pid: pid_t? = nil) {
         guard let code = Self.keyCodes[name.lowercased()] else { return }
         var flags = CGEventFlags()
         for m in modifiers {
@@ -137,7 +149,7 @@ final class InputInjector {
         for down in [true, false] {
             guard let event = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(code), keyDown: down) else { continue }
             event.flags = flags
-            event.post(tap: .cghidEventTap)
+            postKey(event, to: pid)
         }
     }
 
