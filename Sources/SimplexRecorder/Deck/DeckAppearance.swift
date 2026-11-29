@@ -132,12 +132,51 @@ struct DeckTileSurface: View {
 
 struct DeckBackdrop: View {
     let palette: DeckPalette
+    var animated = false
+    var video: DeckMediaFile?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack(alignment: .bottom) {
             palette.background
+            if palette.showsLandscape { BlockLandscape() }
+            if !reduceMotion {
+                if let video {
+                    DeckVideoBackdrop(file: video).overlay(palette.background.opacity(0.40))
+                } else if animated {
+                    TimelineView(.animation(minimumInterval: 1.0 / 12)) { frame in
+                        atmosphere(at: frame.date.timeIntervalSinceReferenceDate)
+                    }
+                }
+            }
+        }
+        .clipped()
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
+    }
+
+    private func atmosphere(at time: TimeInterval) -> some View {
+        Canvas { context, size in
             if palette.showsLandscape {
-                BlockLandscape()
+                let sky = size.height * 0.51
+                let unit = max(5, floor(size.width / 105))
+                for index in 0..<4 {
+                    let travel = size.width + 18 * unit
+                    let x = floor(((time * (3 + Double(index)) + Double(index) * 249)
+                        .truncatingRemainder(dividingBy: travel)) / unit) * unit - 12 * unit
+                    let y = sky * (0.24 + Double(index) * 0.18)
+                    var cloud = Path()
+                    cloud.addRect(CGRect(x: x, y: y, width: 12 * unit, height: 2 * unit))
+                    cloud.addRect(CGRect(x: x + 2 * unit, y: y - unit, width: 6 * unit, height: unit))
+                    context.fill(cloud, with: .color(palette.ink.opacity(0.10)))
+                }
+            } else {
+                let x = size.width * (0.5 + 0.35 * sin(time / 9))
+                let y = size.height * (0.4 + 0.2 * cos(time / 13))
+                context.fill(Path(CGRect(origin: .zero, size: size)), with: .radialGradient(
+                    Gradient(colors: [palette.accent.opacity(0.16), .clear]),
+                    center: CGPoint(x: x, y: y), startRadius: 0, endRadius: max(size.width, size.height) * 0.62
+                ))
             }
         }
     }

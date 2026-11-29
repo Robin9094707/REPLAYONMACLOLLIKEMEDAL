@@ -53,7 +53,10 @@ struct DeckView: View {
         }
         .foregroundStyle(palette.ink)
         .tint(palette.accent)
-        .background { DeckBackdrop(palette: palette).ignoresSafeArea() }
+        .background {
+            DeckBackdrop(palette: palette, animated: deck.configuration.animatedBackgrounds?[palette.theme.rawValue] == true,
+                         video: deck.configuration.backgroundVideo).ignoresSafeArea()
+        }
         .preferredColorScheme(palette.isLight ? .light : .dark)
         .frame(minWidth: 430, minHeight: 280)
         .onAppear { deck.setVisible(true) }
@@ -121,8 +124,12 @@ struct DeckView: View {
 
     private func positionedTiles(_ buttons: [DeckButton], columns: Int, width: CGFloat) -> some View {
         let emptyHeight = CGFloat(DeckTileSize.standard.height * density.scale)
+        let cell = (width - CGFloat(columns - 1) * spacing) / CGFloat(columns)
         let geometry = DeckGridGeometry(buttons: buttons, columns: columns, width: width, spacing: spacing,
-                                        tileHeights: buttons.map(tileHeight), emptyRowHeight: emptyHeight, editing: editMode)
+                                        tileHeights: buttons.map { button in
+            let span = CGFloat(min(columns, button.tileSize.columns))
+            return tileHeight(button, width: span * cell + (span - 1) * spacing)
+        }, emptyRowHeight: emptyHeight, editing: editMode)
         let selected = placement.flatMap { id in geometry.rows.lazy.compactMap { $0.first { $0.id == id } }.first }
         return LazyVStack(alignment: .leading, spacing: spacing) {
             ForEach(geometry.rows.indices, id: \.self) { row in
@@ -131,7 +138,7 @@ struct DeckView: View {
                         emptySlots(geometry, height: min(geometry.rowHeights[row], emptyHeight))
                     }
                     ForEach(geometry.rows[row], id: \.id) { tile in
-                        tileControl(buttons[tile.index])
+                        tileControl(buttons[tile.index], height: tile.frame.height)
                             .overlay(alignment: .topTrailing) {
                                 if editMode { dragHandle(selected: selected?.id == tile.id) }
                             }
@@ -258,8 +265,13 @@ struct DeckView: View {
                         Button(widget.title, systemImage: widget.symbol) { addWidget(widget) }
                     }
                 }
-                ForEach([DeckWidget.clock, .replay, .recording, .script]) { widget in
+                ForEach([DeckWidget.live, .sidecar, .clock, .replay, .recording, .script]) { widget in
                     Button(widget.title, systemImage: widget.symbol) { addWidget(widget) }
+                }
+                Menu("Mac-Sitzung", systemImage: "power") {
+                    ForEach(DeckAction.powerActions) { action in
+                        editingButton(for: action)
+                    }
                 }
             } label: {
                 Label("Hinzufügen", systemImage: "plus")
@@ -271,6 +283,13 @@ struct DeckView: View {
         .padding(.vertical, 14)
     }
 
+    private func editingButton(for action: DeckAction) -> some View {
+        Button(action.title, systemImage: action.powerSymbol) {
+            editing = DeckButton(title: action.title, symbol: action.powerSymbol, color: .orange,
+                                 steps: [DeckStep(action: action)])
+        }
+    }
+
     private func addWidget(_ widget: DeckWidget) {
         var button = DeckButton(title: widget.title, symbol: widget.symbol, color: widget == .recording ? .pink : .blue,
                                 steps: [], size: widget.defaultSize, widget: widget)
@@ -278,7 +297,7 @@ struct DeckView: View {
         editing = button
     }
 
-    private func tileControl(_ button: DeckButton) -> some View {
+    private func tileControl(_ button: DeckButton, height: CGFloat) -> some View {
         let run = deck.runs[button.id]
         let editable = editMode || (!button.isArtworkOnly && button.widget?.hasAction != false)
         return Group {
@@ -286,13 +305,13 @@ struct DeckView: View {
                 Button {
                     if editMode { editing = button } else { deck.activate(button) }
                 } label: {
-                    tileLabel(button, run: run)
+                    tileLabel(button, run: run, height: height)
                 }
                 .buttonStyle(DeckTilePressStyle())
                 .accessibilityLabel(button.title)
                 .disabled(!editMode && run?.running == true)
             } else {
-                tileLabel(button, run: run)
+                tileLabel(button, run: run, height: height)
             }
         }
         .contextMenu {
@@ -317,11 +336,10 @@ struct DeckView: View {
         }
     }
 
-    private func tileLabel(_ button: DeckButton, run: DeckController.Run?) -> some View {
+    private func tileLabel(_ button: DeckButton, run: DeckController.Run?, height: CGFloat) -> some View {
         let cover = (button.mark ?? .symbol) == .image && button.artworkPlacement == .cover ? button.artwork : nil
         let tint = button.accent.flatMap(DeckHexColor.packedRGB).map(Color.init(rgb:)) ?? palette.tint(button.color)
-        let roomy = button.tileSize == .large || (button.tileSize == .wide && density != .compact)
-        let height = tileHeight(button)
+        let roomy = button.tileSize.height >= DeckTileSize.large.height || (button.tileSize == .wide && density != .compact)
         let corners = RoundedRectangle(cornerRadius: palette.radius)
         let showsTitle = button.showTitle ?? true
         let hasDetails = button.widget != nil || button.serverStatus || run != nil
@@ -358,11 +376,17 @@ struct DeckView: View {
         .environment(\.colorScheme, cover != nil || !palette.isLight ? .dark : .light)
     }
 
-    private func tileHeight(_ button: DeckButton) -> CGFloat {
+    private func tileHeight(_ button: DeckButton, width: CGFloat) -> CGFloat {
         let base = button.tileSize.height
         let minimum: Double
         switch button.widget {
-        case .music: minimum = button.tileSize == .large ? 157 : 95
+        case .music: minimum = button.tileSize == .large ? 160 : 112
+        case .live:
+            let inset: CGFloat = button.tileSize == .small ? 20 : 24
+            let total = button.displayedLiveSections.count
+            let columns = max(1, min(total, Int((max(0, width - inset) + 6) / 107)))
+            let rows = (total + columns - 1) / columns
+            minimum = Double(rows * 40 + 68)
         case .cpu, .gpu, .memory, .temperature: minimum = 84
         case nil: minimum = 76
         default: minimum = 121
@@ -374,6 +398,7 @@ struct DeckView: View {
     private func tileTop(_ button: DeckButton, run: DeckController.Run?, tint: Color, covered: Bool) -> some View {
         let showsMark = (button.mark ?? .symbol) != .none && !covered
             && !(button.tileSize == .small && button.widget != nil)
+            && button.widget != .music && button.widget != .live
         let showsStatus = run?.running == true || button.serverStatus
         if showsMark || showsStatus {
             HStack {
@@ -401,7 +426,7 @@ struct DeckView: View {
                                  tint: tint, roomy: roomy)
         } else if let widget = button.widget {
             DeckWidgetView(kind: widget, size: button.tileSize, roomy: roomy, tint: tint, palette: palette,
-                           controlsEnabled: !editMode)
+                           controlsEnabled: !editMode, sections: button.displayedLiveSections, pressSound: button.pressSound)
         } else if button.serverStatus {
             let reading = deck.reading(for: button)
             if let count = reading?.players {
@@ -432,6 +457,8 @@ struct DeckSettingsView: View {
     @ObservedObject private var deck = DeckController.shared
     @ObservedObject private var sidecar = DeckSidecar.shared
     @State private var showThemeEditor = false
+    @State private var importingVideo = false
+    @State private var videoError: String?
 
     var body: some View {
         Form {
@@ -465,6 +492,36 @@ struct DeckSettingsView: View {
                 )) {
                     ForEach(DeckToolbarMode.allCases) { mode in Text(mode.title).tag(mode) }
                 }
+            }
+            Section("Hintergrund") {
+                let theme = deck.configuration.theme ?? .studio
+                Toggle("Theme „\(theme.title)“ dezent animieren", isOn: Binding(
+                    get: { deck.configuration.animatedBackgrounds?[theme.rawValue] == true },
+                    set: { enabled in
+                        var animations = deck.configuration.animatedBackgrounds ?? [:]
+                        animations[theme.rawValue] = enabled
+                        deck.configuration.animatedBackgrounds = animations
+                    }
+                ))
+                Button("Eigenes Video wählen …", systemImage: "film") { chooseVideo() }.disabled(importingVideo)
+                if importingVideo { ProgressView("Video wird optimiert …").controlSize(.small) }
+                if let video = deck.configuration.backgroundVideo {
+                    LabeledContent("Video", value: video.name)
+                    Button("Video entfernen", role: .destructive) {
+                        deck.configuration.backgroundVideo = nil
+                        DeckMediaStore.remove(video, kind: .video)
+                    }.disabled(importingVideo)
+                }
+                if let videoError { Text(videoError).foregroundStyle(.orange) }
+            }
+            Section("Live-Widgets") {
+                Toggle("Titel aus Apple Music und Spotify anzeigen", isOn: Binding(
+                    get: { deck.configuration.musicMetadata ?? false },
+                    set: { deck.configuration.musicMetadata = $0 }
+                ))
+                Text("macOS fragt beim ersten Zugriff pro Player nach der Automation-Erlaubnis.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("WLAN-Namen erlauben", systemImage: "location") { DeckLiveStatus.shared.requestWiFiName() }
             }
             Section("Minecraft-Befehle") {
                 MinecraftDeckControlFields(controls: Binding(
@@ -523,6 +580,28 @@ struct DeckSettingsView: View {
         }
         .formStyle(.grouped)
         .onAppear { sidecar.refreshDevices() }
+    }
+
+    private func chooseVideo() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.movie]
+        guard let window = NSApp.keyWindow else { return }
+        panel.beginSheetModal(for: window) { result in
+            guard result == .OK, let source = panel.url else { return }
+            importingVideo = true
+            videoError = nil
+            Task {
+                defer { importingVideo = false }
+                do {
+                    let installed = try await DeckMediaStore.installVideo(source)
+                    let previous = deck.configuration.backgroundVideo
+                    deck.configuration.backgroundVideo = installed
+                    DeckMediaStore.remove(previous, kind: .video)
+                } catch {
+                    videoError = error.localizedDescription
+                }
+            }
+        }
     }
 
     private var themeEditor: some View {
@@ -586,6 +665,8 @@ private struct DeckButtonEditor: View {
     @State private var artworkError: String?
     @State private var importing = false
     @State private var showMacroSteps = false
+    @State private var draftSound: URL?
+    @State private var soundError: String?
     private let deck = DeckController.shared
 
     init(button: DeckButton) { _button = State(initialValue: button) }
@@ -605,12 +686,37 @@ private struct DeckButtonEditor: View {
                                 get: { button.scriptWidget ?? DeckScriptDefinition() },
                                 set: { button.scriptWidget = $0 }
                             ))
+                        } else if widget == .live {
+                            ForEach(DeckLiveSection.allCases) { section in
+                                Toggle(section.title, isOn: Binding(
+                                    get: { button.displayedLiveSections.contains(section) },
+                                    set: { included in
+                                        var sections = Set(button.displayedLiveSections)
+                                        if included { sections.insert(section) } else { sections.remove(section) }
+                                        button.liveSections = DeckLiveSection.allCases.filter(sections.contains)
+                                    }
+                                ))
+                            }
                         } else {
                             Label(widget.title, systemImage: widget.symbol)
                         }
                     }
                 } else {
                     functionPicker
+                }
+                if !button.isArtworkOnly && (button.widget?.hasAction != false || button.widget == .music || button.widget == .live) {
+                    Section("Tastenton") {
+                        Button("Eigenen Sound wählen …", systemImage: "waveform") { chooseSound() }
+                        if let name = draftSound?.lastPathComponent ?? button.pressSound?.name {
+                            LabeledContent("Sound", value: name)
+                            Button("Sound entfernen", role: .destructive) {
+                                draftSound = nil
+                                button.pressSound = nil
+                                soundError = nil
+                            }
+                        }
+                        if let soundError { Text(soundError).foregroundStyle(.orange) }
+                    }
                 }
                 if button.serverStatus {
                     Section("Minecraft Java") {
@@ -643,9 +749,12 @@ private struct DeckButtonEditor: View {
                         }
                         Button("Schritt hinzufügen", systemImage: "plus") {
                             button.steps.append(DeckStep(action: .wait, value: "1"))
-                        }.disabled(button.steps.count >= DeckController.stepLimit)
+                        }.disabled(button.steps.count >= DeckController.stepLimit || button.containsPowerAction)
                     }
-                    if button.steps.contains(where: { $0.action.requiresRemoteApproval }) {
+                    if button.containsPowerAction {
+                        Text("Sitzungsaktionen sind einzelne Tasten. Der Mac fragt vor dem Ausführen nach.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else if button.steps.contains(where: { $0.action.requiresRemoteApproval }) {
                         Section {
                             Toggle("Diese Taste auch vom iPad ausführen lassen", isOn: $button.allowRemoteScripts)
                         } footer: {
@@ -884,16 +993,35 @@ private struct DeckButtonEditor: View {
         }
     }
 
+    private func chooseSound() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.audio]
+        guard let window = NSApp.keyWindow else { return }
+        panel.beginSheetModal(for: window) { result in
+            guard result == .OK else { return }
+            draftSound = panel.url
+            soundError = nil
+        }
+    }
+
     private func save() {
         guard (button.mark ?? .symbol) != .symbol || symbolAvailable else { return }
+        var installedSound: DeckMediaFile?
+        if let draftSound {
+            do { installedSound = try DeckMediaStore.installSound(draftSound) }
+            catch { soundError = error.localizedDescription; return }
+        }
         do {
             if let imported, imported.artwork == button.artwork { try DeckArtworkStore.install(imported) }
             button.title = String(button.title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(48))
             button.symbol = symbolAvailable ? button.symbol.trimmingCharacters(in: .whitespacesAndNewlines) : "photo"
+            if let installedSound { button.pressSound = installedSound }
             deck.save(button)
+            deck.discardSoundIfUnused(installedSound)
             deck.discardArtworkIfUnused(imported?.artwork)
             dismiss()
         } catch {
+            DeckMediaStore.remove(installedSound, kind: .sound)
             artworkError = error.localizedDescription
         }
     }
@@ -941,7 +1069,7 @@ private struct DeckButtonEditor: View {
                 .help("In Prism Launcher: Rechtsklick auf die Instanz → Instanzordner. Verwende den Namen des Ordners.")
         case .shortcut: TextField("Name des Kurzbefehls", text: step.value)
         case .wait: TextField("Sekunden (0,1–60, Dezimalpunkt)", text: step.value)
-        case .clip, .screenshot, .pause: EmptyView()
+        case .clip, .screenshot, .pause, .shutdown, .restart, .logout: EmptyView()
         }
     }
 

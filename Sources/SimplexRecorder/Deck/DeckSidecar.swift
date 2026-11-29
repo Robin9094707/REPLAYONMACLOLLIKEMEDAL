@@ -181,6 +181,11 @@ final class DeckSidecar: ObservableObject {
         }
     }
 
+    var connectionLabel: String {
+        guard !targetName.isEmpty else { return "Kein iPad ausgewählt" }
+        return isSidecarConnected ? "\(targetName) verbunden" : "\(targetName) getrennt"
+    }
+
     private var isSidecarConnected: Bool {
         SXSidecar.connectedDeviceNames().contains { $0.localizedCaseInsensitiveCompare(targetName) == .orderedSame }
     }

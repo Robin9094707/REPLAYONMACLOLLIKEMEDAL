@@ -29,7 +29,7 @@ enum DeckColor: String, Codable, CaseIterable, Identifiable {
 }
 
 enum DeckAction: String, Codable, CaseIterable, Identifiable {
-    case app, link, prism, script, shell, shortcut, minecraft, wait, clip, screenshot, pause
+    case app, link, prism, script, shell, shortcut, minecraft, wait, clip, screenshot, pause, shutdown, restart, logout
 
     var id: Self { self }
     var title: String {
@@ -45,6 +45,21 @@ enum DeckAction: String, Codable, CaseIterable, Identifiable {
         case .clip: return "Replay-Clip speichern"
         case .screenshot: return "Screenshot aufnehmen"
         case .pause: return "Clipping umschalten"
+        case .shutdown: return "Mac ausschalten"
+        case .restart: return "Mac neu starten"
+        case .logout: return "Am Mac abmelden"
+        }
+    }
+
+    static let powerActions: [Self] = [.shutdown, .restart, .logout]
+
+    var isPowerAction: Bool { Self.powerActions.contains(self) }
+
+    var powerSymbol: String {
+        switch self {
+        case .restart: return "arrow.clockwise"
+        case .logout: return "rectangle.portrait.and.arrow.right"
+        default: return "power"
         }
     }
 
@@ -65,7 +80,7 @@ enum DeckAction: String, Codable, CaseIterable, Identifiable {
         case .wait:
             guard let duration = Double(value) else { return false }
             return (0.1...60).contains(duration)
-        case .clip, .screenshot, .pause: return true
+        case .clip, .screenshot, .pause, .shutdown, .restart, .logout: return true
         }
     }
 }
@@ -128,7 +143,8 @@ struct DeckButton: Codable, Identifiable {
         "app.fill", "link", "film.fill", "camera.fill", "music.note", "folder.fill",
         "headphones", "mic.fill", "timer", "sparkles", "house.fill", "globe", "square.stack.fill",
         "clock", "cpu", "film", "record.circle", "music.note.list", "memorychip",
-        "display", "thermometer.medium", "photo"
+        "display", "thermometer.medium", "photo", "rectangle.grid.2x2.fill", "ipad.landscape",
+        "power", "arrow.clockwise", "rectangle.portrait.and.arrow.right"
     ]
 
     var id = UUID()
@@ -152,12 +168,18 @@ struct DeckButton: Codable, Identifiable {
     var scriptWidget: DeckScriptDefinition?
     var position: DeckPosition?
     var decorative: Bool?
+    var pressSound: DeckMediaFile?
+    var liveSections: [DeckLiveSection]?
 
     var tileSize: DeckTileSize { size ?? .standard }
     var serverHost: String { host.trimmingCharacters(in: .whitespacesAndNewlines) }
     var isArtworkOnly: Bool { decorative == true && widget == nil && !serverStatus }
     var isSingleLink: Bool { widget == nil && !serverStatus && steps.count == 1 && steps.first?.action == .link }
-    var remoteAllowed: Bool { !isArtworkOnly && (allowRemoteScripts || !steps.contains { $0.action.requiresRemoteApproval }) }
+    var containsPowerAction: Bool { steps.contains { $0.action.isPowerAction } }
+    var remoteAllowed: Bool {
+        !isArtworkOnly && !containsPowerAction && (allowRemoteScripts || !steps.contains { $0.action.requiresRemoteApproval })
+    }
+    var displayedLiveSections: [DeckLiveSection] { liveSections ?? DeckLiveSection.allCases }
     var valid: Bool {
         guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         if serverStatus {
@@ -166,8 +188,10 @@ struct DeckButton: Codable, Identifiable {
                 && !serverHost.contains("/") && !serverHost.contains("@")
         }
         if widget == .script { return scriptWidget?.valid == true }
+        if widget == .live { return !displayedLiveSections.isEmpty }
         if widget != nil { return true }
         if isArtworkOnly { return mark == .image && artwork != nil && steps.isEmpty }
+        if containsPowerAction && steps.count != 1 { return false }
         return !steps.isEmpty && steps.allSatisfy { step in
             guard step.action.isValid(step.input) else { return false }
             if step.action == .minecraft {
@@ -198,6 +222,9 @@ struct DeckConfiguration: Codable {
     var minecraftControls: MinecraftDeckControls?
     var toolbarMode: DeckToolbarMode?
     var gridSpacing: DeckGridSpacing?
+    var musicMetadata: Bool?
+    var animatedBackgrounds: [String: Bool]?
+    var backgroundVideo: DeckMediaFile?
 
     var minecraftDefaults: MinecraftDeckControls {
         if let minecraftControls, minecraftControls.valid { return minecraftControls }
@@ -206,7 +233,7 @@ struct DeckConfiguration: Codable {
 }
 
 enum DeckTileSize: String, Codable, CaseIterable, Identifiable {
-    case small, standard, wide, large
+    case small, standard, wide, large, triple, quadruple, fullRow
     var id: Self { self }
 
     var title: String {
@@ -215,15 +242,26 @@ enum DeckTileSize: String, Codable, CaseIterable, Identifiable {
         case .standard: return "Normal"
         case .wide: return "Breit"
         case .large: return "Groß"
+        case .triple: return "3 Spalten"
+        case .quadruple: return "4 Spalten"
+        case .fullRow: return "Ganze Zeile"
         }
     }
 
-    var columns: Int { self == .wide || self == .large ? 2 : 1 }
+    var columns: Int {
+        switch self {
+        case .small, .standard: return 1
+        case .wide, .large: return 2
+        case .triple: return 3
+        case .quadruple: return 4
+        case .fullRow: return .max
+        }
+    }
     var height: Double {
         switch self {
         case .small: return 98
         case .standard, .wide: return 134
-        case .large: return 194
+        case .large, .triple, .quadruple, .fullRow: return 194
         }
     }
 }
@@ -252,7 +290,7 @@ enum DeckTileDensity: String, Codable, CaseIterable, Identifiable {
 }
 
 enum DeckWidget: String, Codable, CaseIterable, Identifiable {
-    case clock, system, cpu, gpu, memory, temperature, music, replay, recording, script
+    case clock, system, cpu, gpu, memory, temperature, music, replay, recording, script, live, sidecar
     var id: Self { self }
 
     var title: String {
@@ -264,6 +302,8 @@ enum DeckWidget: String, Codable, CaseIterable, Identifiable {
         case .memory: return "Arbeitsspeicher"
         case .temperature: return "CPU-Temperatur"
         case .music: return "Musik-Player"
+        case .live: return "Live-Übersicht"
+        case .sidecar: return "Sidecar-Status"
         case .replay: return "Replay-Puffer"
         case .recording: return "Bildschirmaufnahme"
         case .script: return "JavaScript-Widget"
@@ -278,6 +318,8 @@ enum DeckWidget: String, Codable, CaseIterable, Identifiable {
         case .memory: return "memorychip"
         case .temperature: return "thermometer.medium"
         case .music: return "music.note.list"
+        case .live: return "rectangle.grid.2x2.fill"
+        case .sidecar: return "ipad.landscape"
         case .replay: return "film"
         case .recording: return "record.circle"
         case .script: return "terminal.fill"
@@ -293,8 +335,30 @@ enum DeckWidget: String, Codable, CaseIterable, Identifiable {
     var defaultSize: DeckTileSize {
         switch self {
         case .system, .script: return .large
+        case .live: return .quadruple
         case .cpu, .gpu, .memory, .temperature: return .standard
         default: return .wide
+        }
+    }
+}
+
+struct DeckMediaFile: Codable, Equatable {
+    let id: UUID
+    let name: String
+}
+
+enum DeckLiveSection: String, Codable, CaseIterable, Identifiable {
+    case music, network, notifications, sidecar, clock
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .music: return "Musik am Mac"
+        case .network: return "Mac-Netzwerk"
+        case .notifications: return "Simplex-Mitteilungen"
+        case .sidecar: return "Sidecar-Status"
+        case .clock: return "Uhrzeit"
         }
     }
 }

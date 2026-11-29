@@ -34,6 +34,12 @@
 	<string>Simplex Suite nimmt auf Wunsch deine Stimme zusammen mit dem Spiel auf.</string>
 	<key>NSScreenCaptureUsageDescription</key>
 	<string>Simplex Suite nimmt dein Spiel auf, damit du die letzten Sekunden als Clip speichern kannst.</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Simplex Deck liest auf Wunsch Titel aus Music oder Spotify und sendet bestätigte Sitzungsaktionen an macOS.</string>
+	<key>NSLocationUsageDescription</key>
+	<string>Simplex Deck verwendet die Standortfreigabe, um den Namen des verbundenen WLANs anzuzeigen.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Simplex Deck verwendet die Standortfreigabe, um den Namen des verbundenen WLANs anzuzeigen.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Simplex Suite</string>
 </dict>

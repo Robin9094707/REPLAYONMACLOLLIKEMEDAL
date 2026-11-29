@@ -26,6 +26,7 @@ enum DeckSmokeTest {
         precondition(migrated.ipadEnabled && migrated.tileDensity == nil)
         try verifyMinecraftControls(migrated)
         try verifyGridInput(migrated)
+        try verifyLiveDeck(migrated)
         let tiles = [DeckTileSize.wide, .standard, .wide, .standard, .standard].map {
             DeckButton(title: "Kachel", size: $0)
         }
@@ -114,6 +115,35 @@ enum DeckSmokeTest {
             } catch MinecraftStatusPacket.Problem.invalidPacket {}
         }
         print("Simplex Deck smoke tests passed")
+    }
+
+    private static func verifyLiveDeck(_ legacy: DeckConfiguration) throws {
+        precondition(legacy.musicMetadata == nil && legacy.backgroundVideo == nil)
+        var live = DeckButton(title: "Live", steps: [], size: .fullRow, widget: .live)
+        precondition(live.valid && live.displayedLiveSections == DeckLiveSection.allCases)
+        live.liveSections = []
+        precondition(!live.valid)
+        live.liveSections = [.music, .network]
+        live.pressSound = DeckMediaFile(id: UUID(), name: "tap.wav")
+        let tiles = [live, DeckButton(title: "Four", size: .quadruple), DeckButton(title: "Three", size: .triple)]
+        let layout = DeckGridPlan.positions(for: tiles, columns: 4)
+        precondition(layout == (0..<3).map { DeckPosition(row: $0, column: 0) })
+        precondition(DeckGridPlan.positions(for: tiles, columns: 2) == layout)
+        var config = legacy
+        config.buttons.append(live)
+        config.musicMetadata = true
+        config.animatedBackgrounds = ["blocks": true]
+        config.backgroundVideo = DeckMediaFile(id: UUID(), name: "space.mp4")
+        let decoded = try JSONDecoder().decode(DeckConfiguration.self, from: JSONEncoder().encode(config))
+        precondition(decoded.musicMetadata == true && decoded.animatedBackgrounds?["blocks"] == true)
+        precondition(decoded.backgroundVideo == config.backgroundVideo && decoded.buttons.last?.pressSound == live.pressSound)
+        precondition(decoded.buttons.last?.displayedLiveSections == [.music, .network])
+        for action in DeckAction.powerActions {
+            var power = DeckButton(title: action.title, allowRemoteScripts: true, steps: [DeckStep(action: action)])
+            precondition(power.valid && !power.remoteAllowed)
+            power.steps.append(DeckStep(action: .wait, value: "1"))
+            precondition(!power.valid)
+        }
     }
 
     private static func verifyMinecraftControls(_ legacy: DeckConfiguration) throws {

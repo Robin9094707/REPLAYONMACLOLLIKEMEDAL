@@ -9,6 +9,8 @@ struct DeckWidgetView: View {
     let tint: Color
     let palette: DeckPalette
     let controlsEnabled: Bool
+    var sections = DeckLiveSection.allCases
+    var pressSound: DeckMediaFile?
 
     var body: some View {
         switch kind {
@@ -27,7 +29,11 @@ struct DeckWidgetView: View {
         case .cpu, .gpu, .memory, .temperature:
             DeckMetricWidget(kind: kind, roomy: roomy, palette: palette)
         case .music:
-            DeckMusicWidget(size: size, tint: tint, controlsEnabled: controlsEnabled)
+            DeckMusicWidget(size: size, tint: tint, controlsEnabled: controlsEnabled, pressSound: pressSound)
+        case .live:
+            DeckLiveWidget(sections: sections, tint: tint, controlsEnabled: controlsEnabled, pressSound: pressSound)
+        case .sidecar:
+            DeckSidecarWidget()
         case .replay:
             DeckReplayWidget(roomy: roomy, tint: tint)
         case .recording:
@@ -137,13 +143,25 @@ private struct DeckMetricWidget: View {
 
 @MainActor
 private struct DeckMusicWidget: View {
+    @ObservedObject private var status = DeckLiveStatus.shared
     let size: DeckTileSize
     let tint: Color
     let controlsEnabled: Bool
+    var pressSound: DeckMediaFile? = nil
+    var showDetails = true
     @State private var needsPermission = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 5) {
+            if showDetails {
+                Text(status.music?.title ?? status.musicStatus)
+                    .font(.caption.weight(.semibold)).lineLimit(1)
+                    .help(status.music?.title ?? status.musicStatus)
+                if let music = status.music, size != .small {
+                    Text([music.artist, music.player].filter { !$0.isEmpty }.joined(separator: " · "))
+                        .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
             HStack(spacing: size == .small ? 2 : 5) {
                 control("Zurück", symbol: "backward.end.fill", key: .previous)
                 control("Wiedergabe / Pause", symbol: "playpause.fill", key: .playPause)
@@ -169,7 +187,12 @@ private struct DeckMusicWidget: View {
     private func control(_ title: String, symbol: String, key: MediaKey) -> some View {
         if controlsEnabled {
             Button {
-                if GameWindowAssistant.isTrusted { key.post() } else { needsPermission = true }
+                if GameWindowAssistant.isTrusted {
+                    DeckSoundPlayer.shared.play(pressSound)
+                    key.post()
+                } else {
+                    needsPermission = true
+                }
             } label: {
                 controlFace(symbol, key: key)
             }
@@ -184,9 +207,108 @@ private struct DeckMusicWidget: View {
     private func controlFace(_ symbol: String, key: MediaKey) -> some View {
         Image(systemName: symbol)
             .font(.system(size: size == .small ? 11 : 14, weight: .semibold))
-            .frame(maxWidth: .infinity, minHeight: size == .large ? 30 : 32)
+            .frame(maxWidth: .infinity, minHeight: size == .small ? 26 : 30)
             .background(tint.opacity(key == .playPause ? 0.25 : 0.10), in: RoundedRectangle(cornerRadius: 5))
             .contentShape(Rectangle())
+    }
+}
+
+@MainActor
+private struct DeckSidecarWidget: View {
+    @ObservedObject private var status = DeckLiveStatus.shared
+
+    var body: some View {
+        Text(status.sidecar).font(.caption.weight(.medium)).lineLimit(2)
+    }
+}
+
+@MainActor
+private struct DeckLiveWidget: View {
+    @ObservedObject private var status = DeckLiveStatus.shared
+    @State private var showNotices = false
+    let sections: [DeckLiveSection]
+    let tint: Color
+    let controlsEnabled: Bool
+    let pressSound: DeckMediaFile?
+
+    var body: some View {
+        GeometryReader { geometry in
+            let columns = max(1, min(sections.count, Int((geometry.size.width + 6) / 107)))
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6, alignment: .topLeading), count: columns),
+                      alignment: .leading, spacing: 6) {
+                ForEach(sections) { section in
+                    VStack(alignment: .leading, spacing: 3) {
+                        switch section {
+                        case .music:
+                            Label(status.music?.title ?? status.musicStatus, systemImage: "music.note")
+                                .help(status.music?.title ?? status.musicStatus)
+                            DeckMusicWidget(size: .small, tint: tint, controlsEnabled: controlsEnabled,
+                                            pressSound: pressSound, showDetails: false)
+                        case .network:
+                            Label(status.network, systemImage: status.network.hasPrefix("Ethernet") ? "cable.connector" : "wifi")
+                                .help(status.network)
+                        case .sidecar:
+                            Label(status.sidecar, systemImage: "ipad.landscape").help(status.sidecar)
+                        case .clock:
+                            TimelineView(.everyMinute) { frame in
+                                Label(frame.date.formatted(.dateTime.hour().minute()), systemImage: "clock")
+                                    .monospacedDigit()
+                            }
+                        case .notifications:
+                            if controlsEnabled {
+                                Button {
+                                    DeckSoundPlayer.shared.play(pressSound)
+                                    showNotices.toggle()
+                                } label: { noticeBadge }
+                                .buttonStyle(.plain)
+                                .popover(isPresented: $showNotices) { notices }
+                            } else { noticeBadge }
+                        }
+                    }
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+                    .padding(6)
+                    .frame(maxWidth: .infinity, minHeight: 34, alignment: .topLeading)
+                    .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
+                }
+            }
+        }
+    }
+
+    private var noticeBadge: some View {
+        HStack(spacing: 5) {
+            Image(systemName: status.noticeCount > 0 ? "bell.badge.fill" : "bell")
+                .foregroundStyle(tint)
+            Text("\(status.noticeCount)").monospacedDigit()
+        }
+        .accessibilityLabel("\(status.noticeCount) Simplex-Mitteilungen öffnen")
+        .help("Simplex-Mitteilungen öffnen")
+    }
+
+    private var notices: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Simplex-Mitteilungen").font(.headline)
+            if status.notices.isEmpty {
+                Text("Keine Mitteilungen").foregroundStyle(.secondary)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(status.notices) { notice in
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(notice.title).font(.subheadline.weight(.semibold))
+                                Text(notice.body).foregroundStyle(.secondary)
+                                if let file = notice.file {
+                                    Button("Im Finder zeigen") { NSWorkspace.shared.activateFileViewerSelecting([file]) }
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .frame(width: 315, height: status.notices.isEmpty ? 90 : 300)
     }
 }
 

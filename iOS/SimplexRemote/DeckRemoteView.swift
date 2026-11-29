@@ -12,6 +12,10 @@ struct RemoteDeckTile: Identifiable {
     let text: String?
     let running: Bool
     let failed: Bool
+    let widget: String?
+    let columns: Int
+    let live: [String]
+    let mediaEnabled: Bool
 
     init?(json: [String: Any]) {
         guard let id = json["id"] as? String, let title = json["title"] as? String else { return nil }
@@ -25,6 +29,10 @@ struct RemoteDeckTile: Identifiable {
         text = json["text"] as? String
         running = json["running"] as? Bool == true
         failed = json["failed"] as? Bool == true
+        widget = json["widget"] as? String
+        columns = min(32, max(1, json["columns"] as? Int ?? 1))
+        live = json["live"] as? [String] ?? []
+        mediaEnabled = json["media"] as? Bool == true
     }
 
     var tint: Color {
@@ -64,6 +72,19 @@ struct DeckRemoteView: View {
     @State private var didWait = false
     @State private var editing: RemoteDeckDraft?
     @State private var removing: RemoteDeckTile?
+    @AppStorage("deck.remote.batteryPlacement") private var batteryPlacement: BatteryPlacement = .footer
+
+    private enum BatteryPlacement: String, CaseIterable, Identifiable {
+        case footer, tile, hidden
+        var id: Self { self }
+        var title: String {
+            switch self {
+            case .footer: return "Unten anzeigen"
+            case .tile: return "Als Kachel anzeigen"
+            case .hidden: return "Ausblenden"
+            }
+        }
+    }
 
     private var status: RemoteDeckState? { store.deckStates[mac.id] }
     private var online: Bool { store.isOnline(mac) && store.serverState(for: mac) == .connected }
@@ -76,16 +97,21 @@ struct DeckRemoteView: View {
                 if online, let status, status.enabled {
                     if geometry.size.width >= 820, let preview {
                         HStack(spacing: 0) {
-                            grid(status)
+                            grid(status, width: geometry.size.width * 0.60)
                             Divider()
                             DeckPreview(session: preview, ready: reportReady).frame(width: geometry.size.width * 0.40)
                         }
                     } else {
                         if let preview { DeckPreview(session: preview, ready: reportReady).frame(height: min(260, geometry.size.height * 0.33)) }
-                        grid(status)
+                        grid(status, width: geometry.size.width)
                     }
                 } else {
                     unavailable
+                }
+                if batteryPlacement == .footer || (batteryPlacement == .tile && (!online || status?.enabled != true)) {
+                    DeckDeviceBattery(compact: true)
+                        .padding(.horizontal, 22).padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -154,6 +180,14 @@ struct DeckRemoteView: View {
                 }
             }
             Spacer()
+            Menu {
+                Picker("Akkuanzeige", selection: $batteryPlacement) {
+                    ForEach(BatteryPlacement.allCases) { placement in Text(placement.title).tag(placement) }
+                }
+            } label: {
+                Image(systemName: "battery.75percent").frame(width: 44, height: 48)
+            }
+            .accessibilityLabel("Akkuanzeige konfigurieren")
             Button { editing = RemoteDeckDraft() } label: {
                 Image(systemName: "plus").font(.title3.weight(.semibold)).frame(width: 48, height: 48)
             }
@@ -183,44 +217,77 @@ struct DeckRemoteView: View {
         .padding(.vertical, 12)
     }
 
-    private func grid(_ status: RemoteDeckState) -> some View {
-        ScrollView {
+    private func grid(_ status: RemoteDeckState, width: CGFloat) -> some View {
+        let gap: CGFloat = 13
+        let columns = max(1, Int((max(width - 44, 1) + gap) / (136 + gap)))
+        let cell = max(1, (width - 44 - CGFloat(columns - 1) * gap) / CGFloat(columns))
+        let rows = tileRows(status.tiles, columns: columns)
+        return ScrollView {
             if status.locked {
                 Label("Der Mac ist gesperrt. Serverstatus bleibt verfügbar.", systemImage: "lock")
                     .font(.footnote).foregroundStyle(.orange).padding(.top)
             }
-            if status.tiles.isEmpty {
+            if status.tiles.isEmpty && batteryPlacement != .tile {
                 ContentUnavailableView("Keine Tasten", systemImage: "square.grid.3x3",
                                        description: Text("Tippe oben auf +, um eine Taste anzulegen."))
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 136), spacing: 13)], spacing: 13) {
-                    ForEach(Array(status.tiles.enumerated()), id: \.element.id) { index, tile in
-                        Group {
-                            if tile.enabled && (!status.locked || tile.server) {
-                                Button { run(tile) } label: { tileLabel(tile) }
-                                    .buttonStyle(DeckPressStyle())
-                                    .disabled(tile.running || pending[tile.id] != nil)
-                            } else {
-                                tileLabel(tile).opacity(0.55)
-                                    .accessibilityHint("Diese Taste ist am Mac verfügbar")
-                            }
-                        }
-                        .contextMenu {
-                            if !status.locked {
-                                Button("Bearbeiten", systemImage: "pencil") { editing = RemoteDeckDraft(tile: tile) }
-                                Button("Nach vorne", systemImage: "arrow.left") { move(tile, by: -1) }.disabled(index == 0)
-                                Button("Nach hinten", systemImage: "arrow.right") { move(tile, by: 1) }
-                                    .disabled(index + 1 == status.tiles.count)
-                                Button("Entfernen", systemImage: "trash", role: .destructive) { removing = tile }
-                                    .disabled(tile.running)
+                LazyVStack(alignment: .leading, spacing: gap) {
+                    if batteryPlacement == .tile {
+                        DeckDeviceBattery(compact: false).frame(width: cell)
+                    }
+                    ForEach(rows.indices, id: \.self) { index in
+                        HStack(alignment: .top, spacing: gap) {
+                            ForEach(rows[index]) { tile in
+                                let span = CGFloat(min(columns, tile.columns))
+                                tileControl(tile, status: status)
+                                    .frame(width: span * cell + (span - 1) * gap)
                             }
                         }
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(22)
             }
         }
         .scrollBounceBehavior(.basedOnSize)
+    }
+
+    private func tileRows(_ tiles: [RemoteDeckTile], columns: Int) -> [[RemoteDeckTile]] {
+        var rows: [[RemoteDeckTile]] = []
+        var remaining = 0
+        for tile in tiles {
+            let span = min(tile.columns, columns)
+            if remaining < span { rows.append([]); remaining = columns }
+            rows[rows.count - 1].append(tile)
+            remaining -= span
+        }
+        return rows
+    }
+
+    private func tileControl(_ tile: RemoteDeckTile, status: RemoteDeckState) -> some View {
+        Group {
+            if tile.widget == "music" || tile.widget == "live" || tile.widget == "sidecar" {
+                tileLabel(tile)
+            } else if tile.enabled && (!status.locked || tile.server) {
+                Button { run(tile) } label: { tileLabel(tile) }
+                    .buttonStyle(DeckPressStyle())
+                    .disabled(tile.running || pending[tile.id] != nil)
+            } else {
+                tileLabel(tile).opacity(0.55)
+                    .accessibilityHint("Diese Taste ist am Mac verfügbar")
+            }
+        }
+        .contextMenu {
+            if !status.locked {
+                let index = status.tiles.firstIndex { $0.id == tile.id }
+                Button("Bearbeiten", systemImage: "pencil") { editing = RemoteDeckDraft(tile: tile) }
+                Button("Nach vorne", systemImage: "arrow.left") { move(tile, by: -1) }.disabled(index == 0)
+                Button("Nach hinten", systemImage: "arrow.right") { move(tile, by: 1) }
+                    .disabled(index == status.tiles.count - 1)
+                Button("Entfernen", systemImage: "trash", role: .destructive) { removing = tile }
+                    .disabled(tile.running)
+            }
+        }
     }
 
     private func tileLabel(_ tile: RemoteDeckTile) -> some View {
@@ -234,7 +301,7 @@ struct DeckRemoteView: View {
                 } else if tile.server {
                     Circle().fill(tile.text?.hasSuffix(" online") == true ? Color.green : .gray)
                         .frame(width: 7, height: 7)
-                } else if !tile.enabled {
+                } else if !tile.enabled && tile.widget == nil {
                     Image(systemName: "lock").font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -244,6 +311,17 @@ struct DeckRemoteView: View {
                 Text(text)
                     .font(.system(tile.server ? .subheadline : .caption, design: .monospaced, weight: .medium))
                     .foregroundStyle(tile.failed ? Color.orange : .secondary).lineLimit(2)
+            }
+            ForEach(Array(tile.live.enumerated()), id: \.offset) { _, text in
+                Text(text).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+            if tile.mediaEnabled {
+                HStack(spacing: 5) {
+                    mediaButton("Zurück", symbol: "backward.end.fill", command: "previous", tile: tile)
+                    mediaButton("Wiedergabe / Pause", symbol: "playpause.fill", command: "playPause", tile: tile)
+                    mediaButton("Weiter", symbol: "forward.end.fill", command: "next", tile: tile)
+                }
+                .disabled(status?.locked != false)
             }
         }
         .padding(15)
@@ -255,7 +333,7 @@ struct DeckRemoteView: View {
         }
         .overlay { RoundedRectangle(cornerRadius: 17).strokeBorder(tile.tint.opacity(0.34)) }
         .contentShape(RoundedRectangle(cornerRadius: 17))
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: tile.mediaEnabled ? .contain : .combine)
     }
 
     private var unavailable: some View {
@@ -273,6 +351,18 @@ struct DeckRemoteView: View {
                 ProgressView("Deck wird geladen …").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+    }
+
+    private func mediaButton(_ title: String, symbol: String, command: String, tile: RemoteDeckTile) -> some View {
+        Button {
+            store.sendDeckCommand("deckRun", fields: ["id": tile.id, "media": command], to: mac)
+        } label: {
+            Image(systemName: symbol).font(.caption.weight(.semibold))
+                .frame(maxWidth: .infinity, minHeight: 34)
+                .background(tile.tint.opacity(0.16), in: RoundedRectangle(cornerRadius: 6))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
     }
 
     private func run(_ tile: RemoteDeckTile) {
@@ -496,5 +586,39 @@ private struct RemoteDeckEditor: View {
             }
         case .server, .clip, .screenshot, .pause: EmptyView()
         }
+    }
+}
+
+@MainActor
+private struct DeckDeviceBattery: View {
+    let compact: Bool
+    @State private var display = "Akku nicht verfügbar"
+    @State private var symbol = "battery.0percent"
+    @State private var tint = Color.secondary
+
+    var body: some View {
+        Label(display, systemImage: symbol)
+            .font(compact ? .caption.weight(.semibold) : .headline)
+            .foregroundStyle(tint)
+            .padding(compact ? 8 : 15)
+            .frame(maxWidth: compact ? nil : .infinity, minHeight: compact ? nil : 112, alignment: .leading)
+            .background(tint.opacity(0.15), in: RoundedRectangle(cornerRadius: compact ? 8 : 17))
+            .onAppear { refresh() }
+            .onReceive(NotificationCenter.default.publisher(for: UIDevice.batteryLevelDidChangeNotification)) { _ in refresh() }
+            .onReceive(NotificationCenter.default.publisher(for: UIDevice.batteryStateDidChangeNotification)) { _ in refresh() }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in refresh() }
+    }
+
+    private func refresh() {
+        let device = UIDevice.current
+        device.isBatteryMonitoringEnabled = true
+        guard device.batteryLevel >= 0 else { return }
+        let percent = Int((device.batteryLevel * 100).rounded())
+        let charging = device.batteryState == .charging
+        let full = device.batteryState == .full
+        let detail = charging ? " · Lädt" : (full ? " · Voll" : "")
+        display = "\(percent) %\(detail)"
+        symbol = charging ? "battery.100percent.bolt" : (percent <= 20 ? "battery.25percent" : "battery.75percent")
+        tint = charging || full ? .mint : (percent <= 20 ? .orange : .cyan)
     }
 }
