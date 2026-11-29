@@ -18,6 +18,7 @@ DECK_TEST_DIR="$(mktemp -d)"
 trap 'rm -rf "$DECK_TEST_DIR"' EXIT
 swiftc Sources/SimplexRecorder/Deck/DeckModels.swift \
   Sources/SimplexRecorder/Deck/DeckCustomization.swift \
+  Sources/SimplexRecorder/Deck/DeckGridInput.swift \
   Sources/SimplexRecorder/Deck/MinecraftStatusPacket.swift scripts/test_deck.swift \
   -o "$DECK_TEST_DIR/deck-tests"
 "$DECK_TEST_DIR/deck-tests"

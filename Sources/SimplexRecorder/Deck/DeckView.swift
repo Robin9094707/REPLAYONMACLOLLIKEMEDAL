@@ -9,7 +9,7 @@ struct DeckView: View {
     @State private var editing: DeckButton?
     @State private var editMode = false
     @State private var showSettings = false
-    @State private var drag: TileDrag?
+    @State private var placement: UUID?
     private let gridPadding: CGFloat = 24
     private let spacing: CGFloat = 12
     private var density: DeckTileDensity { deck.configuration.tileDensity ?? .comfortable }
@@ -26,12 +26,18 @@ struct DeckView: View {
             Rectangle().fill(palette.line).frame(height: 1)
             if editMode {
                 HStack {
-                    Label("Kachel anklicken zum Bearbeiten. Am Griff auf ein freies Feld oder eine andere Kachel ziehen.",
+                    Label(placement == nil
+                          ? "Kachel ziehen oder anklicken. Der Griff startet auch die Platzierung per Klick."
+                          : "Wähle ein freies Feld oder eine andere Kachel.",
                           systemImage: "hand.draw")
                         .font(.callout).foregroundStyle(.secondary)
                     Spacer()
-                    Button("Raster aufräumen", systemImage: "square.grid.3x3") { deck.resetLayout() }
-                        .disabled(!deck.configuration.buttons.contains { $0.position != nil })
+                    if placement != nil {
+                        Button("Abbrechen") { placement = nil }.keyboardShortcut(.cancelAction)
+                    } else {
+                        Button("Raster aufräumen", systemImage: "square.grid.3x3") { deck.resetLayout() }
+                            .disabled(!deck.configuration.buttons.contains { $0.position != nil })
+                    }
                 }
                 .padding(.horizontal, gridPadding).padding(.top, 12)
             }
@@ -43,8 +49,8 @@ struct DeckView: View {
         .preferredColorScheme(palette.isLight ? .light : .dark)
         .frame(minWidth: 430, minHeight: 280)
         .onAppear { deck.setVisible(true) }
-        .onDisappear { drag = nil; deck.setVisible(false) }
-        .onChange(of: editMode) { _, _ in drag = nil }
+        .onDisappear { placement = nil; deck.setVisible(false) }
+        .onChange(of: editMode) { _, _ in placement = nil }
         .sheet(item: $editing) { button in DeckButtonEditor(button: button) }
         .sheet(isPresented: $showSettings) {
             VStack(alignment: .trailing) {
@@ -75,112 +81,70 @@ struct DeckView: View {
                     let buttons = deck.configuration.buttons
                     let width = max(geometry.size.width - gridPadding * 2, 1)
                     let columns = max(1, Int((width + spacing) / (CGFloat(density.columnWidth) + spacing)))
-                    let cellWidth = (width - CGFloat(columns - 1) * spacing) / CGFloat(columns)
-                    positionedTiles(buttons, columns: columns, cellWidth: cellWidth, width: width)
-                    .padding(gridPadding)
+                    positionedTiles(buttons, columns: columns, width: width)
+                        .padding(gridPadding)
                 }
             }
         }
     }
 
-    private struct TileDrag: Equatable {
-        let id: UUID
-        let destination: DeckPosition
-    }
-
-    @ViewBuilder
-    private func positionedTiles(_ buttons: [DeckButton], columns: Int, cellWidth: CGFloat, width: CGFloat) -> some View {
-        let positions = DeckGridPlan.positions(for: buttons, columns: columns)
-        let lastRow = positions.map(\.row).max() ?? 0
-        let rowCount = lastRow + (editMode ? 3 : 1)
-        let rows = Dictionary(grouping: buttons.indices, by: { positions[$0].row })
-        let heights = (0..<rowCount).map { row in
-            rows[row]?.map { tileHeight(buttons[$0]) }.max() ?? CGFloat(DeckTileSize.standard.height * density.scale)
-        }
-        let offsets = heights.reduce(into: [CGFloat(0)]) { values, height in
-            values.append((values.last ?? 0) + height + spacing)
-        }
-        let stride = cellWidth + spacing
-        LazyVStack(alignment: .leading, spacing: spacing) {
-            ForEach(0..<rowCount, id: \.self) { row in
-                let rowButtons = (rows[row] ?? []).map { buttons[$0] }
-                let columnsByID = Dictionary(uniqueKeysWithValues: (rows[row] ?? []).map {
-                    (buttons[$0].id, positions[$0].column)
-                })
+    private func positionedTiles(_ buttons: [DeckButton], columns: Int, width: CGFloat) -> some View {
+        let emptyHeight = CGFloat(DeckTileSize.standard.height * density.scale)
+        let geometry = DeckGridGeometry(buttons: buttons, columns: columns, width: width, spacing: spacing,
+                                        tileHeights: buttons.map(tileHeight), emptyRowHeight: emptyHeight, editing: editMode)
+        let selected = placement.flatMap { id in geometry.rows.lazy.compactMap { $0.first { $0.id == id } }.first }
+        return LazyVStack(alignment: .leading, spacing: spacing) {
+            ForEach(geometry.rows.indices, id: \.self) { row in
                 ZStack(alignment: .topLeading) {
                     if editMode {
-                        emptySlots(columns: columns, cellWidth: cellWidth, stride: stride,
-                                   height: min(heights[row], CGFloat(DeckTileSize.standard.height * density.scale)))
+                        emptySlots(geometry, height: min(geometry.rowHeights[row], emptyHeight))
                     }
-                    ForEach(rowButtons) { button in
-                        let column = columnsByID[button.id] ?? 0
-                        let span = min(columns, button.tileSize.columns)
-                        tileControl(button)
+                    ForEach(geometry.rows[row], id: \.id) { tile in
+                        tileControl(buttons[tile.index])
                             .overlay(alignment: .topTrailing) {
-                                if editMode {
-                                    dragHandle(button, column: column, row: row, columns: columns,
-                                               stride: stride, offsets: offsets, rowCount: rowCount)
-                                }
+                                if editMode { dragHandle(selected: selected?.id == tile.id) }
                             }
-                            .frame(width: stride * CGFloat(span) - spacing)
-                            .opacity(drag?.id == button.id ? 0.45 : 1)
-                            .offset(x: CGFloat(column) * stride)
-                    }
-                    if let drag, drag.destination.row == row, let button = buttons.first(where: { $0.id == drag.id }) {
-                        let span = min(columns, button.tileSize.columns)
-                        RoundedRectangle(cornerRadius: palette.radius)
-                            .fill(palette.accent.opacity(0.17))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: palette.radius).strokeBorder(palette.accent, lineWidth: 2)
-                            }
-                            .frame(width: stride * CGFloat(span) - spacing, height: min(tileHeight(button), heights[row]))
-                            .offset(x: CGFloat(drag.destination.column) * stride)
-                            .allowsHitTesting(false)
+                            .frame(width: tile.frame.width)
+                            .offset(x: tile.frame.minX)
                     }
                 }
-                .frame(width: width, height: heights[row], alignment: .topLeading)
+                .frame(width: geometry.width, height: geometry.rowHeights[row], alignment: .topLeading)
             }
         }
-        .coordinateSpace(name: "DeckRaster")
+        .frame(width: width, height: geometry.height, alignment: .topLeading)
+        .overlay {
+            if editMode {
+                DeckGridInput(geometry: geometry, selected: selected, accent: NSColor(palette.accent), radius: palette.radius,
+                              edit: { id in editing = deck.configuration.buttons.first { $0.id == id } },
+                              select: { placement = $0 },
+                              place: { id, position in deck.place(id, at: position, columns: columns) })
+            }
+        }
     }
 
-    private func emptySlots(columns: Int, cellWidth: CGFloat, stride: CGFloat, height: CGFloat) -> some View {
+    private func emptySlots(_ geometry: DeckGridGeometry, height: CGFloat) -> some View {
         Canvas { context, _ in
-            for column in 0..<columns {
-                let rect = CGRect(x: CGFloat(column) * stride + 0.5, y: 0.5, width: cellWidth - 1, height: height - 1)
-                context.stroke(Path(roundedRect: rect, cornerRadius: palette.radius), with: .color(palette.ink.opacity(0.24)),
-                               style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+            var path = Path()
+            for column in 0..<geometry.columns {
+                let rect = CGRect(x: CGFloat(column) * geometry.stride + 0.5, y: 0.5,
+                                  width: geometry.cellWidth - 1, height: height - 1)
+                path.addRoundedRect(in: rect, cornerSize: CGSize(width: palette.radius, height: palette.radius))
             }
+            context.stroke(path, with: .color(palette.ink.opacity(0.24)),
+                           style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 
-    private func dragHandle(_ button: DeckButton, column: Int, row: Int, columns: Int, stride: CGFloat,
-                            offsets: [CGFloat], rowCount: Int) -> some View {
-        func destination(_ value: DragGesture.Value) -> DeckPosition {
-            let x = CGFloat(column) + value.translation.width / stride
-            let y = offsets[row] + value.translation.height
-            let closest = (0..<rowCount).min { abs(offsets[$0] - y) < abs(offsets[$1] - y) } ?? row
-            return DeckPosition(row: closest, column: min(max(Int(x.rounded()), 0), max(0, columns - button.tileSize.columns)))
-        }
-        return Image(systemName: "line.3.horizontal")
+    private func dragHandle(selected: Bool) -> some View {
+        Image(systemName: selected ? "arrow.down.to.line" : "line.3.horizontal")
             .font(.system(size: 14, weight: .semibold))
-            .foregroundStyle(palette.ink)
+            .foregroundStyle(selected ? palette.accent : palette.ink)
             .frame(width: 42, height: 38)
             .background(palette.background, in: RoundedRectangle(cornerRadius: min(palette.radius, 7)))
-            .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 4, coordinateSpace: .named("DeckRaster"))
-                .onChanged { value in
-                    let next = TileDrag(id: button.id, destination: destination(value))
-                    if drag != next { drag = next }
-                }
-                .onEnded { value in
-                    deck.place(button.id, at: destination(value), columns: columns)
-                    drag = nil
-                })
             .padding(6)
-            .help("Kachel verschieben")
+            .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
 

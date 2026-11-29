@@ -1,8 +1,9 @@
 import Foundation
+import AppKit
 
 @main
 enum DeckSmokeTest {
-    static func main() throws {
+    @MainActor static func main() throws {
         let configuration = DeckConfiguration()
         let data = try JSONEncoder().encode(configuration)
         let restored = try JSONDecoder().decode(DeckConfiguration.self, from: data)
@@ -23,6 +24,7 @@ enum DeckSmokeTest {
         let migrated = try JSONDecoder().decode(DeckConfiguration.self, from: Data(legacy.utf8))
         precondition(migrated.buttons.first?.tileSize == .standard && migrated.buttons.first?.valid == true)
         precondition(migrated.ipadEnabled && migrated.tileDensity == nil)
+        try verifyGridInput(migrated)
         let tiles = [DeckTileSize.wide, .standard, .wide, .standard, .standard].map {
             DeckButton(title: "Kachel", size: $0)
         }
@@ -111,5 +113,66 @@ enum DeckSmokeTest {
             } catch MinecraftStatusPacket.Problem.invalidPacket {}
         }
         print("Simplex Deck smoke tests passed")
+    }
+
+    @MainActor
+    private static func verifyGridInput(_ legacy: DeckConfiguration) throws {
+        let buttons = legacy.buttons + [DeckButton(title: "Breit", size: .wide)]
+        let grid = DeckGridGeometry(buttons: buttons, columns: 4, width: 436, spacing: 12,
+                                    tileHeights: [80, 130], emptyRowHeight: 100, editing: true)
+        let origin = CGPoint(x: 28, y: 50)
+        let empty = CGPoint(x: 366, y: 180)
+        let target = DeckPosition(row: 1, column: 3)
+        guard let legacyTile = grid.tile(at: origin),
+              let wide = grid.tile(at: CGPoint(x: 255, y: 50)) else {
+            preconditionFailure("Expected hit on an existing tile")
+        }
+        precondition(legacyTile.id == legacy.buttons[0].id && grid.tile(at: empty) == nil)
+        precondition(grid.destination(at: empty, for: legacyTile, grabbedColumn: 0) == target)
+        precondition(grid.destination(at: empty, for: wide, grabbedColumn: 1) == DeckPosition(row: 1, column: 2))
+        precondition(grid.destination(at: CGPoint(x: 440, y: 180), for: legacyTile, grabbedColumn: 0) == nil)
+
+        _ = NSApplication.shared
+        let root = NSView(frame: CGRect(x: 0, y: 0, width: grid.width + 20, height: grid.height + 20))
+        let view = DeckGridInputView(frame: CGRect(x: 10, y: 10, width: grid.width, height: grid.height))
+        root.addSubview(view)
+        view.configure(geometry: grid, selected: nil, accent: .systemBlue, radius: 4)
+        precondition(view.hitTest(root.convert(origin, from: view)) === view)
+        precondition(view.hitTest(root.convert(empty, from: view)) == nil)
+        var edited: UUID?
+        var selected: UUID?
+        var placements: [DeckPosition] = []
+        view.edit = { edited = $0 }
+        view.select = { selected = $0 }
+        view.place = { id, position in
+            precondition(id == legacyTile.id)
+            placements.append(position)
+        }
+        func event(_ type: NSEvent.EventType, at point: CGPoint) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: view.convert(point, to: nil), modifierFlags: [],
+                               timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0,
+                               clickCount: 1, pressure: 1)!
+        }
+        view.mouseDown(with: event(.leftMouseDown, at: origin))
+        view.mouseDragged(with: event(.leftMouseDragged, at: empty))
+        precondition(placements.isEmpty && edited == nil)
+        view.mouseUp(with: event(.leftMouseUp, at: empty))
+        precondition(placements == [target] && edited == nil)
+        view.mouseDown(with: event(.leftMouseDown, at: origin))
+        view.mouseUp(with: event(.leftMouseUp, at: origin))
+        precondition(edited == legacyTile.id)
+        let handle = CGPoint(x: 82, y: 20)
+        view.mouseDown(with: event(.leftMouseDown, at: handle))
+        view.mouseUp(with: event(.leftMouseUp, at: handle))
+        precondition(selected == legacyTile.id)
+        view.configure(geometry: grid, selected: legacyTile, accent: .systemBlue, radius: 4)
+        view.mouseDown(with: event(.leftMouseDown, at: empty))
+        precondition(placements == [target, target] && selected == nil)
+
+        var moved = legacy
+        moved.buttons = DeckGridPlan.moving(legacy.buttons, index: 0, to: target, columns: 4)
+        let saved = try JSONDecoder().decode(DeckConfiguration.self, from: JSONEncoder().encode(moved))
+        precondition(saved.buttons[0].id == legacyTile.id && saved.buttons[0].position == target)
+        precondition(saved.buttons[0].steps.first?.action == .clip)
     }
 }

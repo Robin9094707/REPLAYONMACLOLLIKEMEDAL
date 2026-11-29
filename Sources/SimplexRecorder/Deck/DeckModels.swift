@@ -259,6 +259,8 @@ struct DeckPosition: Codable, Hashable {
 }
 
 enum DeckGridPlan {
+    static let lastPlacementRow = 192
+
     static func positions(for buttons: [DeckButton], columns: Int) -> [DeckPosition] {
         let columns = max(1, columns)
         var occupied: Set<DeckPosition> = []
@@ -277,7 +279,7 @@ enum DeckGridPlan {
         }
         for (index, button) in buttons.enumerated() {
             guard let saved = button.position else { continue }
-            let position = DeckPosition(row: min(max(saved.row, 0), 192),
+            let position = DeckPosition(row: min(max(saved.row, 0), lastPlacementRow),
                                         column: min(max(saved.column, 0), columns - span(index)))
             if fits(position, span(index)) { place(index, at: position) }
         }
@@ -300,7 +302,7 @@ enum DeckGridPlan {
         guard buttons.indices.contains(index), columns > 0 else { return buttons }
         let current = positions(for: buttons, columns: columns)
         let width = min(columns, buttons[index].tileSize.columns)
-        let destination = DeckPosition(row: min(max(target.row, 0), 192),
+        let destination = DeckPosition(row: min(max(target.row, 0), lastPlacementRow),
                                        column: min(max(target.column, 0), columns - width))
         guard current[index] != destination else { return buttons }
         let destinationColumns = destination.column..<(destination.column + width)
@@ -333,6 +335,85 @@ enum DeckGridPlan {
         let settled = positions(for: result, columns: columns)
         for i in result.indices { result[i].position = settled[i] }
         return result
+    }
+}
+
+/// One geometry model for rendering, hit testing and drop placement.
+struct DeckGridGeometry: Equatable {
+    struct Tile: Equatable {
+        let index: Int
+        let id: UUID
+        let position: DeckPosition
+        let span: Int
+        let frame: CGRect
+    }
+
+    let columns: Int
+    let width: CGFloat
+    let spacing: CGFloat
+    let cellWidth: CGFloat
+    let rowHeights: [CGFloat]
+    let rowOffsets: [CGFloat]
+    let rows: [[Tile]]
+
+    var stride: CGFloat { cellWidth + spacing }
+    var height: CGFloat { max(0, rowOffsets.last.map { $0 - spacing } ?? 0) }
+
+    init(buttons: [DeckButton], columns: Int, width: CGFloat, spacing: CGFloat,
+         tileHeights: [CGFloat], emptyRowHeight: CGFloat, editing: Bool) {
+        self.columns = columns
+        self.width = width
+        self.spacing = spacing
+        let cellWidth = (width - CGFloat(columns - 1) * spacing) / CGFloat(columns)
+        self.cellWidth = cellWidth
+        let stride = cellWidth + spacing
+        let positions = DeckGridPlan.positions(for: buttons, columns: columns)
+        let lastRow = positions.map(\.row).max() ?? 0
+        let extraRows = editing ? min(2, max(0, DeckGridPlan.lastPlacementRow - lastRow)) : 0
+        let indices = Dictionary(grouping: buttons.indices) { positions[$0].row }
+        let heights = (0...(lastRow + extraRows)).map { row in
+            indices[row]?.map { tileHeights[$0] }.max() ?? emptyRowHeight
+        }
+        let offsets = heights.reduce(into: [CGFloat(0)]) { offsets, height in
+            offsets.append(offsets[offsets.count - 1] + height + spacing)
+        }
+        rowHeights = heights
+        rowOffsets = offsets
+        rows = heights.indices.map { row in
+            (indices[row] ?? []).map { index in
+                let position = positions[index]
+                let span = min(columns, buttons[index].tileSize.columns)
+                return Tile(index: index, id: buttons[index].id, position: position, span: span,
+                            frame: CGRect(x: CGFloat(position.column) * stride, y: offsets[row],
+                                          width: CGFloat(span) * stride - spacing, height: tileHeights[index]))
+            }
+        }
+    }
+
+    func tile(at point: CGPoint) -> Tile? {
+        row(at: point.y).flatMap { row in rows[row].first { $0.frame.contains(point) } }
+    }
+
+    func destination(at point: CGPoint, for tile: Tile, grabbedColumn: Int) -> DeckPosition? {
+        guard point.x >= 0, point.x < width, let row = row(at: point.y), row <= DeckGridPlan.lastPlacementRow else { return nil }
+        let column = min(max(Int(point.x / stride) - grabbedColumn, 0), columns - tile.span)
+        return DeckPosition(row: row, column: column)
+    }
+
+    func targetFrame(for position: DeckPosition, tile: Tile) -> CGRect {
+        CGRect(x: CGFloat(position.column) * stride, y: rowOffsets[position.row],
+               width: tile.frame.width, height: min(tile.frame.height, rowHeights[position.row]))
+    }
+
+    private func row(at y: CGFloat) -> Int? {
+        guard y >= 0, y < height else { return nil }
+        var low = 0
+        var high = rowHeights.count
+        while low + 1 < high {
+            let middle = (low + high) / 2
+            if rowOffsets[middle] - spacing / 2 <= y { low = middle } else { high = middle }
+        }
+        return low
     }
 }
 
