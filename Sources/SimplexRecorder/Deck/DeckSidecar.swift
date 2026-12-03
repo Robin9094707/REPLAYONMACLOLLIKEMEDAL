@@ -12,6 +12,7 @@ final class DeckSidecar: ObservableObject {
             guard oldValue != deviceName else { return }
             defaults.set(deviceName, forKey: "deck.sidecar.device")
             rememberedDisplayName = ""
+            reopenDeckWhenMonitorReturns = false
             layoutScreen = nil
             layoutTask?.cancel()
             stopAttempt()
@@ -62,6 +63,7 @@ final class DeckSidecar: ObservableObject {
     private var attempt: Task<Void, Never>?
     private var presentedDisplay: CGDirectDisplayID?
     private var deckClosedByUser = false
+    private var reopenDeckWhenMonitorReturns = false
     private var pendingDisplayIDs: Set<CGDirectDisplayID>?
     private var confirmedConnection = false
     private var targetName: String { deviceName.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -96,7 +98,7 @@ final class DeckSidecar: ObservableObject {
         guard !targetName.isEmpty, extendedDisplays.filter({ $0.localizedName == name }).count == 1 else { return }
         rememberedDisplayName = name
         layoutScreen = nil
-        openDeck()
+        _ = openDeck()
     }
 
     private func refreshDisplays() {
@@ -104,26 +106,44 @@ final class DeckSidecar: ObservableObject {
         displays = names.filter { name in names.filter { $0 == name }.count == 1 }
     }
 
-    func openDeck() {
+    // Returns whether the menu command should open the regular Mac window.
+    func openDeck() -> Bool {
         deckClosedByUser = false
         if let screen = targetScreen() {
             showWhenReady(on: screen, force: true)
-        } else if automaticallyConnect && !targetName.isEmpty && attempt == nil {
+            return false
+        }
+        if isSidecarConnected {
+            reopenDeckWhenMonitorReturns = true
+            return false
+        }
+        if automaticallyConnect && !targetName.isEmpty && attempt == nil {
             connectNow()
+        }
+        return NSScreen.screens.contains { screen in
+            screen.deckDisplayID.map(isUsableMonitor) ?? false
         }
     }
 
-    func closedDeck() { deckClosedByUser = true }
+    func closedDeck() {
+        deckClosedByUser = true
+        reopenDeckWhenMonitorReturns = false
+        presentedDisplay = nil
+    }
 
     func connectNow() {
         deckClosedByUser = false
+        connect(forceDeck: true)
+    }
+
+    private func connect(forceDeck: Bool) {
         stopAttempt()
         guard !targetName.isEmpty else {
             status = "Wähle dein iPad in den Deck-Einstellungen"
             return
         }
         if let screen = targetScreen() {
-            showWhenReady(on: screen, force: true)
+            showWhenReady(on: screen, force: forceDeck)
             return
         }
         guard !InputInjector.isScreenLocked else {
@@ -133,7 +153,7 @@ final class DeckSidecar: ObservableObject {
         status = "Suche „\(targetName)“ …"
         let current = generation
         attempt = Task {
-            await connect(expected: current)
+            await connect(expected: current, forceDeck: forceDeck)
             if current == generation { attempt = nil }
         }
     }
@@ -148,7 +168,7 @@ final class DeckSidecar: ObservableObject {
                 guard !Task.isCancelled, current == generation else { return }
                 if !InputInjector.isScreenLocked {
                     attempt = nil
-                    connectNow()
+                    connect(forceDeck: false)
                     return
                 }
             }
@@ -164,7 +184,7 @@ final class DeckSidecar: ObservableObject {
         confirmedConnection = false
     }
 
-    private func connect(expected: Int) async {
+    private func connect(expected: Int, forceDeck: Bool) async {
         guard SXSidecar.isAvailable() else {
             status = "Automatisches Verbinden ist auf diesem macOS nicht verfügbar"
             return
@@ -172,7 +192,7 @@ final class DeckSidecar: ObservableObject {
         for iteration in 0..<24 {
             guard !Task.isCancelled, generation == expected else { return }
             if let screen = targetScreen() {
-                showWhenReady(on: screen, force: false)
+                showWhenReady(on: screen, force: forceDeck)
                 return
             }
             if pendingDisplayIDs == nil {
@@ -213,13 +233,30 @@ final class DeckSidecar: ObservableObject {
     }
 
     private var isSidecarConnected: Bool {
-        SXSidecar.connectedDeviceNames().contains { $0.localizedCaseInsensitiveCompare(targetName) == .orderedSame }
+        !targetName.isEmpty && SXSidecar.connectedDeviceNames().contains {
+            $0.localizedCaseInsensitiveCompare(targetName) == .orderedSame
+        }
     }
 
     private var extendedDisplays: [NSScreen] {
         NSScreen.screens.filter { screen in
             guard let id = screen.deckDisplayID else { return false }
-            return CGDisplayIsBuiltin(id) == 0 && CGDisplayIsInMirrorSet(id) == 0
+            return id != RemoteAgent.shared.virtualDisplayID &&
+                CGDisplayIsBuiltin(id) == 0 && CGDisplayIsInMirrorSet(id) == 0
+        }
+    }
+
+    private func isUsableMonitor(_ id: CGDirectDisplayID) -> Bool {
+        // Core Graphics uses model 'virt' for the fallback framebuffer on a headless Mac.
+        CGDisplayIsActive(id) != 0 && CGDisplayModelNumber(id) != 0x76697274 &&
+            id != RemoteAgent.shared.virtualDisplayID
+    }
+
+    func canPlaceDeck(on id: CGDirectDisplayID) -> Bool {
+        guard CGDisplayIsActive(id) != 0, CGDisplayIsInMirrorSet(id) == 0 else { return false }
+        return NSScreen.screens.contains { screen in
+            guard let other = screen.deckDisplayID, other != id else { return false }
+            return isUsableMonitor(other)
         }
     }
 
@@ -251,16 +288,29 @@ final class DeckSidecar: ObservableObject {
         } else {
             layoutTask?.cancel()
             layoutScreen = nil
-            if presentedDisplay != nil {
+            if presentedDisplay != nil || isSidecarConnected {
                 presentedDisplay = nil
-                status = "Sidecar getrennt"
+                WindowManager.shared.hideDeckForDisplayChange()
+                status = isSidecarConnected ? "Sidecar verbunden · Deck braucht einen separaten Bildschirm" : "Sidecar getrennt"
             }
         }
     }
 
     private func showWhenReady(on screen: NSScreen, force: Bool) {
-        let shouldShow = force || ((automaticallyConnect || pendingDisplayIDs != nil) && !deckClosedByUser)
-        guard restoreLayout, confirmedConnection || isSidecarConnected, let id = screen.deckDisplayID else {
+        guard let id = screen.deckDisplayID else { return }
+        let shouldShow = !deckClosedByUser &&
+            (force || automaticallyConnect || pendingDisplayIDs != nil || reopenDeckWhenMonitorReturns)
+        guard canPlaceDeck(on: id) else {
+            reopenDeckWhenMonitorReturns = shouldShow || presentedDisplay != nil
+            pendingDisplayIDs = nil
+            layoutTask?.cancel()
+            layoutScreen = nil
+            presentedDisplay = nil
+            status = "Sidecar · \(screen.localizedName) · Deck wartet auf einen weiteren Monitor"
+            WindowManager.shared.hideDeckForDisplayChange()
+            return
+        }
+        guard restoreLayout, confirmedConnection || isSidecarConnected else {
             if shouldShow { show(on: screen, force: force) }
             return
         }
@@ -270,7 +320,7 @@ final class DeckSidecar: ObservableObject {
         layoutTask?.cancel()
         layoutTask = Task {
             do { try await Task.sleep(for: .milliseconds(550)) } catch { return }
-            guard let current = targetScreen(), current.deckDisplayID == id,
+            guard let current = targetScreen(), current.deckDisplayID == id, canPlaceDeck(on: id),
                   confirmedConnection || isSidecarConnected else { return }
             if layoutScreen != id, let position = savedPosition {
                 if restore(position, on: id) { layoutScreen = id }
@@ -307,7 +357,7 @@ final class DeckSidecar: ObservableObject {
     private func savePosition(of id: CGDirectDisplayID) {
         let target = CGDisplayBounds(id)
         let neighbors = NSScreen.screens.compactMap { screen -> (NSScreen, CGFloat)? in
-            guard let other = screen.deckDisplayID, other != id,
+            guard let other = screen.deckDisplayID, other != id, isUsableMonitor(other),
                   CGDisplayIsInMirrorSet(other) == 0 else { return nil }
             let rect = CGDisplayBounds(other)
             let y = min(target.maxY, rect.maxY) - max(target.minY, rect.minY)
@@ -338,7 +388,10 @@ final class DeckSidecar: ObservableObject {
             layoutStatus = "Wähle am Mac einen anderen Hauptbildschirm."
             return false
         }
-        let screens = NSScreen.screens.filter { $0.deckDisplayID != id }
+        let screens = NSScreen.screens.filter { screen in
+            guard let other = screen.deckDisplayID, other != id else { return false }
+            return isUsableMonitor(other)
+        }
         let byUUID = screens.first {
             guard let anchor = $0.deckDisplayID, let uuid = position.anchorUUID else { return false }
             return displayUUID(anchor) == uuid
@@ -375,8 +428,9 @@ final class DeckSidecar: ObservableObject {
     }
 
     private func show(on screen: NSScreen, force: Bool) {
-        guard !deckClosedByUser, let id = screen.deckDisplayID else { return }
+        guard !deckClosedByUser, let id = screen.deckDisplayID, canPlaceDeck(on: id) else { return }
         pendingDisplayIDs = nil
+        reopenDeckWhenMonitorReturns = false
         status = "Sidecar · \(screen.localizedName)"
         guard force || presentedDisplay != id else { return }
         presentedDisplay = id
@@ -384,7 +438,7 @@ final class DeckSidecar: ObservableObject {
     }
 }
 
-private extension NSScreen {
+extension NSScreen {
     var deckDisplayID: CGDirectDisplayID? {
         (deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
     }

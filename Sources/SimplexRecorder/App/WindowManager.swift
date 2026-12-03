@@ -50,7 +50,8 @@ final class WindowManager: NSObject, NSWindowDelegate {
     private var clipboardWindow: NSWindow?
     private var clipboardTarget: NSRunningApplication?
     private var deckWindow: NSWindow?
-    private var pendingDeckPlacement: (screen: NSScreen, fullScreen: Bool)?
+    private var pendingDeckPlacement: (displayID: CGDirectDisplayID, fullScreen: Bool)?
+    private var hidingDeckForDisplayChange = false
     private var deckFrameBeforeMaximize: NSRect?
 
     private func inject<V: View>(_ view: V) -> some View {
@@ -153,9 +154,19 @@ final class WindowManager: NSObject, NSWindowDelegate {
     }
 
     func showDeck() {
-        let window = prepareDeck()
-        present(window)
-        DeckSidecar.shared.openDeck()
+        guard DeckSidecar.shared.openDeck() else { return }
+        present(prepareDeck())
+    }
+
+    func hideDeckForDisplayChange() {
+        pendingDeckPlacement = nil
+        guard let window = deckWindow, window.isVisible || window.isMiniaturized else { return }
+        hidingDeckForDisplayChange = true
+        defer { hidingDeckForDisplayChange = false }
+        window.close()
+        deckWindow = nil
+        deckFrameBeforeMaximize = nil
+        DeckController.shared.setDeckFullScreen(false)
     }
 
     func toggleDeckFullScreen() {
@@ -177,10 +188,11 @@ final class WindowManager: NSObject, NSWindowDelegate {
     }
 
     func placeDeck(on screen: NSScreen, fullScreen: Bool) {
+        guard let displayID = screen.deckDisplayID, DeckSidecar.shared.canPlaceDeck(on: displayID) else { return }
         let window = prepareDeck()
         if window.styleMask.contains(.fullScreen) {
-            if window.screen?.frame != screen.frame || !fullScreen {
-                pendingDeckPlacement = (screen, fullScreen)
+            if window.screen?.deckDisplayID != displayID || !fullScreen {
+                pendingDeckPlacement = (displayID, fullScreen)
                 window.toggleFullScreen(nil)
             }
             return
@@ -225,8 +237,8 @@ final class WindowManager: NSObject, NSWindowDelegate {
         DeckController.shared.setDeckFullScreen(false)
         guard let placement = pendingDeckPlacement else { return }
         pendingDeckPlacement = nil
-        guard NSScreen.screens.contains(where: { $0.frame == placement.screen.frame }) else { return }
-        placeDeck(on: placement.screen, fullScreen: placement.fullScreen)
+        guard let screen = NSScreen.screens.first(where: { $0.deckDisplayID == placement.displayID }) else { return }
+        placeDeck(on: screen, fullScreen: placement.fullScreen)
     }
 
     private func makeToolWindow(title: String, view: AnyView, size: NSSize, autosave: String) -> NSWindow {
@@ -276,7 +288,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
             pendingDeckPlacement = nil
             DeckController.shared.setDeckFullScreen(deckFrameBeforeMaximize != nil || deckWindow?.styleMask.contains(.fullScreen) == true)
             DeckController.shared.setVisible(false)
-            DeckSidecar.shared.closedDeck()
+            if !hidingDeckForDisplayChange { DeckSidecar.shared.closedDeck() }
         }
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(150))

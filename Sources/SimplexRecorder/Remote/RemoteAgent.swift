@@ -41,6 +41,7 @@ final class RemoteAgent: ObservableObject {
     private let injector = InputInjector()
     private let streamer = ScreenStreamer()
     private var virtualDisplay: SXVirtualDisplay?
+    var virtualDisplayID: CGDirectDisplayID? { virtualDisplay?.displayID }
     private var savedMainOrigin: CGPoint?
 
     // Video send pacing (accessed from the encoder thread).
