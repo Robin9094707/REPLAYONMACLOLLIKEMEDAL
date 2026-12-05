@@ -15,6 +15,9 @@ struct RelayLibraryClip: Identifiable, Decodable {
     let created: Double
     let url: URL
     let thumbUrl: URL?
+    let shareUrl: URL?
+    let duration: Double?
+    let size: Int64?
 
     var date: Date { Date(timeIntervalSince1970: created) }
 }
@@ -246,6 +249,7 @@ struct AlbumLibraryView: View {
                     clipList(library.clips, albums: albums)
                 } else {
                     Text("Aktualisiere relay.py auf dem Server, um Alben zu verwenden.")
+                    clipList(library.clips, albums: [])
                 }
             }
         }
@@ -386,7 +390,7 @@ struct AlbumLibraryView: View {
     }
 }
 
-private struct AlbumClipPlayer: View {
+struct AlbumClipPlayer: View {
     let clip: RelayLibraryClip
     @State private var player: AVPlayer?
     @Environment(\.dismiss) private var dismiss

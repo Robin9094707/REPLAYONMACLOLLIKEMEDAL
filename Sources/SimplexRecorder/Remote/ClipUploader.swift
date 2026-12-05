@@ -52,6 +52,13 @@ final class ClipUploader: ObservableObject {
     @Published private(set) var failed: [URL: String] = [:]
     @Published private(set) var lastSync: Date?
     @Published private(set) var syncing = false
+    @Published private(set) var serverClips: [RelayLibraryClip] = []
+    @Published private(set) var syncError: String?
+    @Published private(set) var cleaning = false
+    @Published private(set) var cleanupResult: String?
+    private var galleryServer: String?
+    private var galleryPassword: String?
+    private var syncAgain = false
 
     private struct Job {
         let url: URL
@@ -115,7 +122,16 @@ final class ClipUploader: ObservableObject {
         }
     }
 
-    func record(for url: URL) -> UploadRecord? { records[Self.key(url)] }
+    func record(for url: URL) -> UploadRecord? {
+        guard let record = records[Self.key(url)], record.server == currentServer else { return nil }
+        return record
+    }
+
+    var hasServer: Bool {
+        let c = RemoteConfig.shared
+        return c.isConfigured && c.httpBaseURL != nil
+    }
+
     func link(for url: URL) -> String? { record(for: url)?.link }
 
     func state(for url: URL) -> CloudState {
@@ -210,7 +226,7 @@ final class ClipUploader: ObservableObject {
 
     /// Uploads every clip of the library that is not on the server yet.
     func backfill() {
-        guard isAvailable, RemoteConfig.shared.autoUpload, !storageFull else { return }
+        guard isAvailable, RemoteConfig.shared.autoUpload || RemoteConfig.shared.serverOnlyClips, !storageFull else { return }
         let cutoff = Date().addingTimeInterval(-15) // still being written
         for clip in AppState.shared.library.clips where clip.date < cutoff && failed[clip.url] == nil {
             enqueue(clip.url, game: clip.game, announce: false)
@@ -256,7 +272,10 @@ final class ClipUploader: ObservableObject {
                                                subtitle: record.link, tint: .systemGreen)
                     }
                 }
-                Task { await refreshStorage() }
+                if RemoteConfig.shared.serverOnlyClips {
+                    _ = await recycleVerified(url, expected: record)
+                }
+                await sync()
                 return
             } catch {
                 let failure = error as? UploadFailure
@@ -301,11 +320,13 @@ final class ClipUploader: ObservableObject {
     private func performUpload(_ source: URL, game: String) async throws -> UploadRecord {
         guard let base = RemoteConfig.shared.httpBaseURL else { throw URLError(.badURL) }
         let server = base.absoluteString
+        let password = RemoteConfig.shared.serverPassword
 
         // 1. Fingerprint – if the server already has this exact file we are done instantly.
         let sha = try await Self.sha256(source)
         progress[source] = 0.03
         var check = authorized(base.appendingPathComponent("api/clips/hash/\(sha)"))
+        check.setValue("Bearer \(password)", forHTTPHeaderField: "Authorization")
         check.timeoutInterval = 20
         if let (data, response) = try? await session.data(for: check),
            (response as? HTTPURLResponse)?.statusCode == 200,
@@ -326,6 +347,7 @@ final class ClipUploader: ObservableObject {
 
         // 3. Upload (streamed from disk).
         var request = authorized(base.appendingPathComponent("api/clips"), method: "POST")
+        request.setValue("Bearer \(password)", forHTTPHeaderField: "Authorization")
         request.timeoutInterval = 300
         request.setValue("video/mp4", forHTTPHeaderField: "Content-Type")
         func enc(_ s: String) -> String { s.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "" }
@@ -354,6 +376,7 @@ final class ClipUploader: ObservableObject {
         // 4. Preview image (share page, Discord embed, web app, iPhone gallery).
         if json["duplicate"] as? Bool != true, let jpeg = await thumbTask.value {
             var thumb = authorized(base.appendingPathComponent("api/clips/\(id)/thumb"), method: "POST")
+            thumb.setValue("Bearer \(password)", forHTTPHeaderField: "Authorization")
             thumb.setValue("image/jpeg", forHTTPHeaderField: "Content-Type")
             _ = try? await session.upload(for: thumb, from: jpeg)
         }
@@ -365,18 +388,56 @@ final class ClipUploader: ObservableObject {
 
     /// Pulls the server's clip list: clips deleted there are moved to the trash here too.
     func sync() async {
-        guard isAvailable, !syncing, let base = RemoteConfig.shared.httpBaseURL else { return }
+        guard !syncing else { syncAgain = true; return }
+        guard hasServer, let base = RemoteConfig.shared.httpBaseURL else {
+            serverClips = []
+            galleryServer = nil
+            galleryPassword = nil
+            syncError = nil
+            return
+        }
+        let server = base.absoluteString
+        let password = RemoteConfig.shared.serverPassword
+        if galleryServer != server || galleryPassword != password {
+            serverClips = []
+            storage = nil
+            galleryServer = server
+            galleryPassword = password
+        }
         syncing = true
-        defer { syncing = false }
+        defer {
+            syncing = false
+            if syncAgain {
+                syncAgain = false
+                Task { await sync() }
+            }
+        }
         var request = authorized(base.appendingPathComponent("api/clips"))
         request.timeoutInterval = 25
-        guard let (data, response) = try? await session.data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200,
-              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let clips = json["clips"] as? [[String: Any]] else { return }
-
-        let server = base.absoluteString
-        let onServer = Set(clips.compactMap { $0["id"] as? String })
+        let data: Data
+        let json: [String: Any]
+        let clips: [RelayLibraryClip]
+        do {
+            let (body, response) = try await session.data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard status == 200 else {
+                throw UploadFailure(status: status, message: "Server antwortet mit HTTP \(status).")
+            }
+            data = body
+            guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw URLError(.cannotParseResponse)
+            }
+            json = object
+            clips = try JSONDecoder().decode(RelayLibrary.self, from: data).clips
+        } catch {
+            if currentServer == server { syncError = error.localizedDescription }
+            return
+        }
+        guard currentServer == server, RemoteConfig.shared.serverPassword == password else { return }
+        syncError = nil
+        var seen = Set<String>()
+        serverClips = clips.filter { seen.insert($0.id).inserted }
+        let onServer = Set(serverClips.map(\.id))
         let deleted = Set(json["deleted"] as? [String] ?? [])
         if let s = json["storage"] as? [String: Any] { applyStorage(s) }
 
@@ -431,17 +492,65 @@ final class ClipUploader: ObservableObject {
         }
     }
 
-    /// Removes a clip only from the Mac; it stays on the server (and in the web app/iPhone).
-    func deleteLocalOnly(_ clip: Clip) {
-        jobs.removeAll { $0.url == clip.url }
-        queued.removeAll { $0 == clip.url }
-        records[Self.key(clip.url)] = nil
-        saveRecords()
-        AppState.shared.library.moveToTrash(clip)
+    /// Move only verified local copies to the Trash. Never send a DELETE request.
+    func cleanLocalCopies(_ clips: [Clip]) async {
+        guard !cleaning else { return }
+        cleaning = true
+        cleanupResult = nil
+        var moved = 0
+        for clip in clips {
+            if let record = record(for: clip.url), !queued.contains(clip.url),
+               await recycleVerified(clip.url, expected: record) { moved += 1 }
+        }
+        cleanupResult = "\(moved) in den Papierkorb verschoben · \(clips.count - moved) am Mac behalten"
+        cleaning = false
+        AppState.shared.refreshLibrary()
+        await sync()
+    }
+
+    private func recycleVerified(_ url: URL, expected: UploadRecord) async -> Bool {
+        let password = RemoteConfig.shared.serverPassword
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey]
+        func values() -> URLResourceValues? {
+            try? URL(fileURLWithPath: url.path).resourceValues(forKeys: keys)
+        }
+        guard let base = RemoteConfig.shared.httpBaseURL, expected.server == currentServer,
+              let before = values(), before.isRegularFile == true, before.isSymbolicLink != true,
+              let sha = try? await Self.sha256(url) else { return false }
+        var request = authorized(base.appendingPathComponent("api/clips/hash/\(sha)"))
+        request.timeoutInterval = 15
+        guard currentServer == expected.server, RemoteConfig.shared.serverPassword == password,
+              let (data, response) = try? await session.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              json["id"] as? String == expected.id, json["hash"] as? String == sha else { return false }
+        // Verify that the actual video still exists, even on older relay builds.
+        var media = URLRequest(url: base.appendingPathComponent("v/\(expected.id).mp4"), timeoutInterval: 15)
+        media.httpMethod = "HEAD"
+        media.cachePolicy = .reloadIgnoringLocalCacheData
+        guard let (_, raw) = try? await session.data(for: media),
+              let http = raw as? HTTPURLResponse, http.statusCode == 200,
+              let length = json["size"] as? NSNumber, length.int64Value > 0,
+              http.value(forHTTPHeaderField: "Content-Length").flatMap({ Int64($0) }) == length.int64Value,
+              record(for: url) == expected, RemoteConfig.shared.serverPassword == password,
+              let after = values(), after.isRegularFile == true, after.isSymbolicLink != true,
+              before.fileSize == after.fileSize, before.contentModificationDate == after.contentModificationDate else { return false }
+        let moved = await withCheckedContinuation { (reply: CheckedContinuation<Bool, Never>) in
+            NSWorkspace.shared.recycle([url]) { moved, _ in
+                reply.resume(returning: !moved.isEmpty)
+            }
+        }
+        // Keep the receipt on a failure; the video may be on an unmounted/locked drive.
+        if moved {
+            records[Self.key(url)] = nil
+            saveRecords()
+            AppState.shared.refreshLibrary()
+        }
+        return moved
     }
 
     func refreshStorage() async {
-        guard isAvailable, let base = RemoteConfig.shared.httpBaseURL else { return }
+        guard hasServer, let base = RemoteConfig.shared.httpBaseURL else { return }
         var request = authorized(base.appendingPathComponent("api/storage"))
         request.timeoutInterval = 20
         guard let (data, _) = try? await session.data(for: request),

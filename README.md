@@ -164,3 +164,17 @@ defaults delete com.simplex.recorder
 ```
 
 Systemvoraussetzung: **macOS 14 Sonoma oder neuer** (Apple Silicon & Intel).
+
+### Server-Clips und lokaler Speicher am Mac
+
+**Clips → Auf dem Server** zeigt die Clip-Bibliothek des verbundenen Relays,
+auch wenn ein Clip nie auf diesem Mac lag. Du kannst direkt abspielen, in Alben
+sammeln, Links kopieren oder eine Datei herunterladen.
+
+Unter **Clips → Festplattensymbol → Lokale Kopien aufräumen** werden nur
+bestätigte Kopien in den Papierkorb verschoben: Die aktuelle Datei muss zum
+Servereintrag passen und die Videodatei auf dem Relay abrufbar sein. Nicht
+hochgeladene oder geänderte Dateien bleiben am Mac. Die Serverkopie bleibt
+unangetastet. Speicherplatz wird nach dem Leeren des Papierkorbs frei.
+**Neue Clips nur auf dem Server behalten** macht das nach erfolgreichen
+Uploads automatisch. Bei Serverfehlern bleibt die lokale Kopie erhalten.

@@ -172,7 +172,8 @@ final class ClipsStore: ObservableObject {
                     do {
                         let (data, response) = try await URLSession.shared.data(for: request)
                         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-                        guard code == 200, let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+                        guard code == 200, let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                              let clips = json["clips"] as? [[String: Any]] else {
                             return (server, [], nil, code == 404 ? "Server unterstützt noch keine Clips – relay.py aktualisieren" : "Server antwortet mit \(code)")
                         }
                         var storage: ServerStorage?
@@ -180,7 +181,7 @@ final class ClipsStore: ObservableObject {
                             func d(_ k: String) -> Double { (s[k] as? NSNumber)?.doubleValue ?? 0 }
                             storage = ServerStorage(used: d("used"), limit: max(1, d("limit")), count: Int(d("count")), diskFree: d("diskFree"))
                         }
-                        return (server, json["clips"] as? [[String: Any]] ?? [], storage, nil)
+                        return (server, clips, storage, nil)
                     } catch {
                         let aborted = error is CancellationError || (error as? URLError)?.code == .cancelled
                         return (server, [], nil, aborted ? nil : error.localizedDescription)
@@ -194,7 +195,7 @@ final class ClipsStore: ObservableObject {
 
         guard loadID == id, !Task.isCancelled else { return }
         let configured = Set(credentials.map(\.id))
-        let successful = Set(results.filter { $0.error == nil && $0.storage != nil }.map(\.server))
+        let successful = Set(results.filter { $0.error == nil }.map(\.server))
         var cache = cachedEntries.filter {
             guard let server = $0["server"] as? String else { return false }
             return configured.contains(server) && !successful.contains(server)
@@ -221,12 +222,11 @@ final class ClipsStore: ObservableObject {
     func delete(_ targets: [ServerClip], macs: [PairedMac]) async {
         guard !targets.isEmpty else { return }
         let ids = Set(targets.map(\.id))
-        withAnimation(.snappy) { clips.removeAll { ids.contains($0.id) } }
-        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        var failed = false
         let credentials = servers(from: macs)
         for (server, group) in Dictionary(grouping: targets, by: \.server) {
             guard let password = credentials.first(where: { $0.server == server })?.password,
-                  let base = Self.baseURL(server) else { continue }
+                  let base = Self.baseURL(server) else { failed = true; continue }
             var request = URLRequest(url: base.appendingPathComponent("api/clips/delete"))
             request.httpMethod = "POST"
             request.setValue("Bearer \(password)", forHTTPHeaderField: "Authorization")
@@ -239,11 +239,25 @@ final class ClipsStore: ObservableObject {
                     var single = URLRequest(url: base.appendingPathComponent("api/clips/\(clip.clipID)"))
                     single.httpMethod = "DELETE"
                     single.setValue("Bearer \(password)", forHTTPHeaderField: "Authorization")
-                    _ = try? await URLSession.shared.data(for: single)
+                    let response = try? await URLSession.shared.data(for: single)
+                    let code = (response?.1 as? HTTPURLResponse)?.statusCode ?? 0
+                    if !(200..<300).contains(code) { failed = true }
                 }
-            }
+            } else if let code = (response?.1 as? HTTPURLResponse)?.statusCode, (200..<300).contains(code) {
+                continue
+            } else { failed = true }
         }
+        // An older request may still be fetching the pre-deletion inventory.
+        activeLoad?.cancel()
+        activeLoad = nil
         await load(macs: macs)
+        let removed = !clips.contains { ids.contains($0.id) }
+        if failed || !removed || error != nil {
+            error = "Nicht alle ausgewählten Clips konnten bestätigt gelöscht werden. Bitte aktualisieren."
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+        } else {
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        }
     }
 }
 
@@ -256,14 +270,16 @@ enum ClipActions {
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard status == .authorized || status == .limited else { return "Kein Zugriff auf Fotos" }
         do {
-            let (temp, _) = try await URLSession.shared.download(from: clip.url)
+            let (temp, response) = try await URLSession.shared.download(from: clip.url)
+            defer { try? FileManager.default.removeItem(at: temp) }
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+                  http.mimeType?.hasPrefix("video/") == true else { throw URLError(.badServerResponse) }
             let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).mp4")
-            try? FileManager.default.removeItem(at: file)
             try FileManager.default.moveItem(at: temp, to: file)
+            defer { try? FileManager.default.removeItem(at: file) }
             try await PHPhotoLibrary.shared().performChanges {
                 PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: file)
             }
-            try? FileManager.default.removeItem(at: file)
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             return "In Fotos gesichert"
         } catch {
@@ -364,8 +380,10 @@ struct ClipsGalleryView: View {
                             .font(.footnote).foregroundStyle(.orange)
                             .padding(.horizontal, 4)
                     }
-                    if visible.isEmpty && !store.loading {
-                        emptyState
+                    if visible.isEmpty {
+                        if store.loading {
+                            ProgressView("Server-Clips laden …").frame(maxWidth: .infinity).padding(.vertical, 30)
+                        } else { emptyState }
                     }
                     LazyVStack(alignment: .leading, spacing: 6, pinnedViews: [.sectionHeaders]) {
                         ForEach(sections) { section in
@@ -412,7 +430,7 @@ struct ClipsGalleryView: View {
             }
         }
         .foregroundStyle(.white)
-        .task { await store.load(macs: macStore.macs) }
+        .task(id: macStore.macs) { await store.load(macs: macStore.macs) }
         .sheet(item: $albumSheet) { sheet in
             let servers = store.albumServers(from: macStore.macs)
             AlbumLibraryView(servers: sheet.server.map { id in servers.filter { $0.id == id } } ?? servers,
@@ -447,6 +465,16 @@ struct ClipsGalleryView: View {
             .layoutPriority(1)
             Spacer(minLength: 6)
             if store.loading { ProgressView().tint(.white) }
+            if !selecting {
+                Button {
+                    Task { await store.load(macs: macStore.macs) }
+                } label: {
+                    Image(systemName: "arrow.clockwise").frame(width: 40, height: 40)
+                }
+                .glass(in: Circle(), interactive: true)
+                .accessibilityLabel("Server-Clips aktualisieren")
+                .disabled(store.loading)
+            }
             Button {
                 withAnimation(.snappy) {
                     selecting.toggle()

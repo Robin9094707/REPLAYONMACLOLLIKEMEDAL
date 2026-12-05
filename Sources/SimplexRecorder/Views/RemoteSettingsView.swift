@@ -113,6 +113,12 @@ struct RemoteSettingsView: View {
                 Toggle("Clips auf diesen Server hochladen", isOn: $config.uploadEnabled)
                 if config.uploadEnabled {
                     Toggle("Alle Clips automatisch auf dem Server speichern", isOn: $config.autoUpload)
+                        .disabled(config.serverOnlyClips)
+                    Toggle("Neue Clips nur auf dem Server behalten", isOn: $config.serverOnlyClips)
+                    if config.serverOnlyClips {
+                        Text("Die lokale Kopie wandert erst nach Prüfung des Uploads in den Papierkorb. Nicht hochgeladene Clips bleiben am Mac.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     Toggle("Auf dem Server gelöschte Clips auch am Mac löschen", isOn: $config.syncDeletions)
                     Toggle("Nach dem Hochladen Link in die Zwischenablage kopieren", isOn: $config.copyLinkAfterUpload)
                     if let storage = uploader.storage {
