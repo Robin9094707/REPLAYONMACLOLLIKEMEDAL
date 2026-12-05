@@ -97,3 +97,16 @@ Im Browser zeigt `https://remote.deine-domain.de/` die Web-Galerie, `…/status`
 Beim Aktualisieren den vorhandenen Ordner `clips/` (beziehungsweise `SIMPLEX_CLIPS`) und die Konfiguration behalten. Alben liegen separat in `clips/albums.json` und verweisen auf vorhandene Clip-IDs. Alben sind zunächst privat. Über „Album teilen“ entsteht ein Link, der sich unabhängig von den Einzelclip-Links widerrufen lässt.
 
 Für **Deutsch aus Deutschland, Englisch aus anderen Ländern** muss der GeoIP-Reverse-Proxy den Ländercode des Besuchers liefern. Setze in `simplex_relay.json` dafür zum Beispiel `"country_header": "CF-IPCountry"` bei aktiviertem Cloudflare IP Geolocation oder `"country_header": "X-Country-Code"` bei einem eigenen GeoIP-Proxy. Der Proxy muss den Header überschreiben und den Origin vor direktem Zugriff schützen. Ohne gültigen Ländercode wählt der Relay Deutsch für die bevorzugte Browser-Sprache `de`/`de-DE` und sonst Englisch. Auf der Freigabeseite steht zusätzlich ein Sprachumschalter.
+
+### Update auf Relay 1.3.1
+
+`relay.py` ersetzen und den Relay-Prozess neu starten. Vorher
+`simplex_relay.json` und das bestehende Clip-Verzeichnis (einschließlich
+`index.json`, `deleted.json` und `albums.json`) sichern. Bei AMP dieselben
+Pfade bzw. Umgebungsvariablen und denselben Startbefehl beibehalten, damit
+bestehende Clips, Freigaben und Kopplungen erhalten bleiben. Eine
+Datenmigration ist nicht nötig. `/status` zeigt nach dem Neustart 1.3.1.
+
+Gleichzeitige Uploads derselben Datei werden zusammengeführt. Ein gespeicherter
+Indexeintrag zählt beim Hash-Abgleich nur dann als Upload-Nachweis, wenn die
+Videodatei vorhanden ist und die erwartete Größe hat.

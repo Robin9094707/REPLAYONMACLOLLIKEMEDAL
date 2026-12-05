@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import AVKit
 import AVFoundation
 import UniformTypeIdentifiers
 
@@ -14,8 +15,21 @@ private enum ClipScope: String, CaseIterable, Identifiable {
 
 private struct ClipSection: Identifiable {
     let title: String
-    var clips: [Clip]
+    var clips: [GalleryClip]
     var id: String { title }
+}
+
+private struct GalleryClip: Identifiable {
+    var local: Clip?
+    var cloud: RelayLibraryClip?
+    var id: String { local.map { "local:" + $0.url.path } ?? "server:" + (cloud?.id ?? "") }
+    var name: String { cloud?.name ?? local?.name ?? "Clip" }
+    var game: String {
+        let title = cloud?.game ?? local?.game ?? ""
+        return title.isEmpty ? "Clips" : title
+    }
+    var date: Date { cloud?.date ?? local?.date ?? .distantPast }
+    var size: Int64 { local?.size ?? cloud?.size ?? 0 }
 }
 
 private struct GameCount: Identifiable {
@@ -35,6 +49,11 @@ struct ClipsView: View {
     @EnvironmentObject private var library: ClipLibrary
     @EnvironmentObject private var settings: AppSettings
     @ObservedObject private var uploader = ClipUploader.shared
+    @ObservedObject private var config = RemoteConfig.shared
+    @State private var playing: RelayLibraryClip?
+    @State private var confirmCleanup = false
+    @State private var exportError: String?
+    @State private var exporting = false
     @State private var search = ""
     @State private var gameFilter: String?
     @State private var dateFilter: ClipDateFilter = .any
@@ -45,22 +64,33 @@ struct ClipsView: View {
     @State private var sort: ClipSort = .newest
     @State private var pendingDelete: Clip?
 
-    private var games: [GameCount] {
+    private var entries: [GalleryClip] {
+        let server = Dictionary(uploader.serverClips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var linked = Set<String>()
+        let local = library.clips.map { clip in
+            let cloud = uploader.record(for: clip.url).flatMap { record in server[record.id] }
+            if let cloud { linked.insert(cloud.id) }
+            return GalleryClip(local: clip, cloud: cloud)
+        }
+        return local + uploader.serverClips.filter { !linked.contains($0.id) }.map { GalleryClip(local: nil, cloud: $0) }
+    }
+
+    private func games(in entries: [GalleryClip]) -> [GameCount] {
         var counts: [String: Int] = [:]
-        for clip in library.clips { counts[clip.game, default: 0] += 1 }
+        for clip in entries { counts[clip.game, default: 0] += 1 }
         return counts.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }
             .map { GameCount(name: $0.key, count: $0.value) }
     }
 
-    private var filtered: [Clip] {
-        let result = library.clips.filter { clip in
+    private func filtered(_ entries: [GalleryClip]) -> [GalleryClip] {
+        let result = entries.filter { clip in
             guard gameFilter == nil || clip.game == gameFilter else { return false }
             guard dateFilter.includes(clip.date, day: date),
                   ClipDateFilter.matches(search, date: clip.date, fields: [clip.name, clip.game]) else { return false }
             switch scope {
             case .all: return true
-            case .cloud: return uploader.record(for: clip.url) != nil
-            case .local: return uploader.record(for: clip.url) == nil
+            case .cloud: return clip.cloud != nil
+            case .local: return clip.local != nil && clip.cloud == nil
             }
         }
         switch sort {
@@ -70,7 +100,7 @@ struct ClipsView: View {
         }
     }
 
-    private var sections: [ClipSection] {
+    private func sections(for filtered: [GalleryClip]) -> [ClipSection] {
         guard sort != .largest else { return [ClipSection(title: "", clips: filtered)] }
         var result: [ClipSection] = []
         for clip in filtered {
@@ -100,21 +130,34 @@ struct ClipsView: View {
     }
 
     var body: some View {
+        let entries = self.entries
+        let shown = filtered(entries)
         VStack(spacing: 0) {
-            header
+            header(shown: shown, entries: entries)
+            if let message = uploader.syncError, scope != .local {
+                Label("Server-Clips konnten nicht aktualisiert werden: " + message, systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.orange).frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20).padding(.bottom, 8)
+            }
             Divider().opacity(0.5)
-            if filtered.isEmpty {
-                emptyState
+            if shown.isEmpty {
+                emptyState(hasEntries: !entries.isEmpty)
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8, pinnedViews: [.sectionHeaders]) {
-                        ForEach(sections) { section in
+                        ForEach(sections(for: shown)) { section in
                             Section {
                                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 230, maximum: 420), spacing: 18)],
                                           alignment: .leading, spacing: 20) {
                                     ForEach(section.clips) { clip in
-                                        ClipCard(clip: clip, onDelete: { pendingDelete = clip },
-                                                 onAlbum: { manageAlbums(for: clip) })
+                                        if let local = clip.local {
+                                            ClipCard(clip: local, onDelete: { pendingDelete = local },
+                                                     onAlbum: { manageAlbums(for: local) })
+                                        } else if let cloud = clip.cloud {
+                                            ServerClipCard(clip: cloud, onPlay: { playing = cloud },
+                                                           onAlbum: { albumClips = [cloud.id]; albumsOpen = true },
+                                                           onExport: { export(cloud) })
+                                        }
                                     }
                                 }
                                 .padding(.horizontal, 20)
@@ -141,6 +184,21 @@ struct ClipsView: View {
             AppState.shared.refreshLibrary()
             Task { await uploader.sync() }
         }
+        .sheet(item: $playing) { clip in
+            AlbumClipPlayer(clip: clip).frame(minWidth: 720, minHeight: 450)
+        }
+        .alert("Download fehlgeschlagen", isPresented: Binding(
+            get: { exportError != nil }, set: { if !$0 { exportError = nil } })) {
+            Button("OK") { exportError = nil }
+        } message: { Text(exportError ?? "") }
+        .confirmationDialog("Lokale Clip-Kopien entfernen?", isPresented: $confirmCleanup, titleVisibility: .visible) {
+            Button("Geprüfte Kopien in den Papierkorb", role: .destructive) {
+                let clips = library.clips
+                Task { await uploader.cleanLocalCopies(clips) }
+            }
+        } message: {
+            Text("Nur Clips, deren aktuelle Datei auf dem Server bestätigt wird, werden verschoben. Server-Clips bleiben verfügbar. Speicherplatz wird frei, wenn du den Papierkorb leerst.")
+        }
         .sheet(isPresented: $albumsOpen) {
             AlbumLibraryView(servers: albumServers, preselectedClips: albumClips)
         }
@@ -149,7 +207,7 @@ struct ClipsView: View {
             if let clip = pendingDelete {
                 Button("Überall löschen", role: .destructive) { uploader.deleteEverywhere([clip]) }
                 if uploader.record(for: clip.url) != nil {
-                    Button("Nur vom Mac entfernen") { uploader.deleteLocalOnly(clip) }
+                    Button("Nur geprüfte Mac-Kopie entfernen") { Task { await uploader.cleanLocalCopies([clip]) } }
                 }
             }
         } message: {
@@ -175,11 +233,11 @@ struct ClipsView: View {
 
     // MARK: Header
 
-    private var header: some View {
+    private func header(shown: [GalleryClip], entries: [GalleryClip]) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text("Clips").font(.system(size: 26, weight: .heavy, design: .rounded))
-                Text("\(filtered.count) · \(filtered.reduce(Int64(0)) { $0 + $1.size }.formattedBytes)")
+                Text("\(shown.count) · \(shown.reduce(Int64(0)) { $0 + $1.size }.formattedBytes)")
                     .font(.callout.weight(.medium)).foregroundStyle(.secondary)
                 Spacer()
                 HStack(spacing: 6) {
@@ -204,8 +262,14 @@ struct ClipsView: View {
                 .help("Sortierung")
                 Button { manageAlbums() } label: { Label("Alben", systemImage: "folder.badge.plus") }
                     .buttonStyle(.bordered)
-                Button { AppState.shared.openClipFolder() } label: { Image(systemName: "folder") }
-                    .buttonStyle(.borderless).help("Clip-Ordner öffnen")
+                Menu {
+                    Button("Clip-Ordner öffnen", systemImage: "folder") { AppState.shared.openClipFolder() }
+                    Button("Lokale Kopien aufräumen …", systemImage: "internaldrive") { confirmCleanup = true }
+                        .disabled(!uploader.hasServer || library.clips.isEmpty || uploader.cleaning)
+                    Toggle("Neue Clips nur auf dem Server behalten", isOn: $config.serverOnlyClips)
+                        .disabled(!uploader.isAvailable)
+                } label: { Image(systemName: "internaldrive") }
+                .menuStyle(.borderlessButton).fixedSize().help("Lokaler Clip-Speicher")
             }
             HStack(spacing: 10) {
                 Picker("Zeitraum", selection: $dateFilter) {
@@ -221,8 +285,8 @@ struct ClipsView: View {
                 .pickerStyle(.segmented).labelsHidden().fixedSize()
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        chip(nil, count: library.clips.count)
-                        ForEach(games) { chip($0.name, count: $0.count) }
+                        chip(nil, count: entries.count)
+                        ForEach(games(in: entries)) { chip($0.name, count: $0.count) }
                     }
                 }
             }
@@ -249,7 +313,7 @@ struct ClipsView: View {
 
     // MARK: Empty / footer
 
-    private var emptyState: some View {
+    private func emptyState(hasEntries: Bool) -> some View {
         VStack(spacing: 14) {
             ZStack {
                 RoundedRectangle(cornerRadius: 22, style: .continuous).fill(LinearGradient.simplex)
@@ -257,18 +321,41 @@ struct ClipsView: View {
                     .shadow(color: Color.purple.opacity(0.45), radius: 22, y: 10)
                 Image(systemName: "play.fill").font(.system(size: 30, weight: .bold)).foregroundStyle(.white)
             }
-            Text(library.clips.isEmpty ? "Noch keine Clips" : "Keine Treffer").font(.title2.weight(.bold))
-            Text(library.clips.isEmpty
-                 ? "Starte ein Spiel und drücke \(settings.clipHotKey.displayString) – die letzten \(settings.replayDuration) Sekunden landen hier und automatisch auf deinem Server."
-                 : "Ändere den Filter oder den Suchbegriff.")
+            Text(uploader.syncing && scope != .local ? "Lade Server-Clips …" : (hasEntries ? "Keine Treffer" : "Noch keine Clips"))
+                .font(.title2.weight(.bold))
+            Text(scope == .cloud ? "Hier erscheinen Clips vom Relay, auch wenn sie nicht auf diesem Mac gespeichert sind."
+                 : hasEntries ? "Ändere den Filter oder den Suchbegriff."
+                 : "Starte ein Spiel und drücke \(settings.clipHotKey.displayString), um die letzten \(settings.replayDuration) Sekunden als Clip zu speichern.")
                 .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 380)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    private func export(_ clip: RelayLibraryClip) {
+        guard !exporting else { return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.mpeg4Movie]
+        panel.nameFieldStringValue = clip.name.replacingOccurrences(of: "/", with: "-") + ".mp4"
+        exporting = true
+        panel.begin { result in
+            Task { @MainActor in
+                defer { exporting = false }
+                guard result == .OK, let target = panel.url else { return }
+                do {
+                    let (file, response) = try await URLSession.shared.download(from: clip.url)
+                    defer { try? FileManager.default.removeItem(at: file) }
+                    guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+                          http.mimeType?.hasPrefix("video/") == true else { throw URLError(.badServerResponse) }
+                    let staged = try FileManager.default.replaceItemAtIfPresent(target, with: file)
+                    NSWorkspace.shared.activateFileViewerSelecting([staged])
+                } catch { exportError = error.localizedDescription }
+            }
+        }
+    }
+
     private var footer: some View {
         HStack(spacing: 12) {
-            if uploader.isAvailable {
+            if uploader.hasServer {
                 let uploading = uploader.progress.count
                 let waiting = max(0, uploader.queued.count - uploading)
                 Image(systemName: uploading > 0 ? "icloud.and.arrow.up" : "checkmark.icloud.fill")
@@ -278,7 +365,7 @@ struct ClipsView: View {
                     if uploading > 0 {
                         Text("Lädt hoch … \(uploading) aktiv\(waiting > 0 ? " · \(waiting) wartend" : "")")
                     } else {
-                        Text("\(uploader.uploadedCount) von \(library.clips.count) Clips auf dem Server")
+                        Text("\(uploader.serverClips.count) auf dem Server · \(library.clips.count) am Mac")
                     }
                 }
                 .font(.caption.weight(.medium))
@@ -286,7 +373,12 @@ struct ClipsView: View {
                     Button("\(uploader.failed.count) fehlgeschlagen – erneut") { uploader.retryFailed() }
                         .buttonStyle(.link).font(.caption)
                 }
-                if let s = uploader.storage {
+                if uploader.cleaning || exporting {
+                    ProgressView().controlSize(.small)
+                    Text(uploader.cleaning ? "Prüfe lokale Kopien …" : "Lade Clip …").font(.caption)
+                } else if let result = uploader.cleanupResult {
+                    Text(result).font(.caption).foregroundStyle(.secondary)
+                } else if let s = uploader.storage {
                     Text("· Server \(s.used.formattedBytes) von \(s.limit.formattedBytes)")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -310,6 +402,73 @@ struct ClipsView: View {
             }
         }
         .padding(.horizontal, 16).padding(.vertical, 8)
+    }
+}
+
+private extension FileManager {
+    func replaceItemAtIfPresent(_ destination: URL, with file: URL) throws -> URL {
+        if fileExists(atPath: destination.path) {
+            return try replaceItemAt(destination, withItemAt: file) ?? destination
+        }
+        try moveItem(at: file, to: destination)
+        return destination
+    }
+}
+
+private struct ServerClipCard: View {
+    let clip: RelayLibraryClip
+    var onPlay: () -> Void
+    var onAlbum: () -> Void
+    var onExport: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Button(action: onPlay) {
+                Color.black.opacity(0.24)
+                    .aspectRatio(16 / 9, contentMode: .fit)
+                    .overlay {
+                        AsyncImage(url: clip.thumbUrl) { image in
+                            image.resizable().scaledToFill()
+                        } placeholder: {
+                            Color.clear
+                        }
+                    }
+                    .overlay {
+                        Image(systemName: "play.fill").font(.title2)
+                            .padding(13).background(.ultraThinMaterial, in: Circle())
+                    }
+                    .overlay(alignment: .topLeading) {
+                        Label("Server", systemImage: "icloud.fill").font(.caption.weight(.semibold))
+                            .padding(6).background(.ultraThinMaterial, in: Capsule()).padding(8)
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .accessibilityLabel("Clip abspielen: " + clip.name)
+            }
+            .buttonStyle(.plain)
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(clip.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                    Text([clip.game, clip.date.formatted(date: .abbreviated, time: .shortened),
+                          clip.size?.formattedBytes ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Menu {
+                    Button("Abspielen", systemImage: "play", action: onPlay)
+                    Button("Herunterladen …", systemImage: "arrow.down.circle", action: onExport)
+                    Button("Zu Album hinzufügen", systemImage: "folder.badge.plus", action: onAlbum)
+                    if let link = clip.shareUrl {
+                        Button("Link kopieren", systemImage: "link") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(link.absoluteString, forType: .string)
+                        }
+                    }
+                } label: { Image(systemName: "ellipsis.circle") }
+                .menuStyle(.borderlessButton).fixedSize()
+                .accessibilityLabel("Clip-Aktionen")
+            }
+            .padding(.horizontal, 2)
+        }
     }
 }
 

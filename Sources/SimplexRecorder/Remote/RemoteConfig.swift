@@ -43,6 +43,7 @@ final class RemoteConfig: ObservableObject {
     @Published var allowControl: Bool { didSet { d.set(allowControl, forKey: "remote.allowControl") } }
     @Published var allowUnlock: Bool { didSet { d.set(allowUnlock, forKey: "remote.allowUnlock") } }
     @Published var uploadEnabled: Bool { didSet { d.set(uploadEnabled, forKey: "remote.uploadEnabled") } }
+    @Published var serverOnlyClips: Bool { didSet { d.set(serverOnlyClips, forKey: "remote.serverOnlyClips") } }
     @Published var autoUpload: Bool { didSet { d.set(autoUpload, forKey: "remote.autoUpload") } }
     @Published var copyLinkAfterUpload: Bool { didSet { d.set(copyLinkAfterUpload, forKey: "remote.copyLink") } }
     /// Clips deleted on the server (web app, iPhone) are moved to the trash on the Mac too.
@@ -70,6 +71,7 @@ final class RemoteConfig: ObservableObject {
         }
         syncDeletions = d.bool(forKey: "remote.syncDeletions")
         uploadEnabled = d.bool(forKey: "remote.uploadEnabled")
+        serverOnlyClips = d.bool(forKey: "remote.serverOnlyClips")
         autoUpload = d.bool(forKey: "remote.autoUpload")
         copyLinkAfterUpload = d.bool(forKey: "remote.copyLink")
         enabled = d.bool(forKey: "remote.enabled")

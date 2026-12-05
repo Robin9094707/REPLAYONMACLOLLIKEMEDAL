@@ -46,6 +46,7 @@ import asyncio
 import hmac
 import json
 import logging
+import math
 import re
 import os
 import secrets
@@ -61,7 +62,7 @@ except ImportError:  # pragma: no cover
     print("Bitte zuerst installieren:  pip install aiohttp", file=sys.stderr)
     raise
 
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.environ.get("SIMPLEX_CONFIG", os.path.join(BASE_DIR, "simplex_relay.json"))
 MAX_MESSAGE = 16 * 1024 * 1024
@@ -501,7 +502,14 @@ class ClipStore:
     def by_hash(self, sha: str) -> Optional[dict]:
         if not sha:
             return None
-        return next((c for c in self.clips.values() if c.get("hash") == sha), None)
+        return next((c for c in self.clips.values() if c.get("hash") == sha and self.has_video(c)), None)
+
+    def has_video(self, clip: dict) -> bool:
+        try:
+            actual = os.path.getsize(self.video_path(clip["id"]))
+            return actual > 0 and actual == clip.get("size", actual)
+        except OSError:
+            return False
 
     def video_path(self, cid: str) -> str:
         return os.path.join(self.dir, f"{cid}.mp4")
@@ -642,8 +650,15 @@ async def api_upload(request: web.Request) -> web.Response:
             raise web.HTTPBadRequest(text="Leere Datei")
         if length and written < length:
             raise web.HTTPBadRequest(text="Upload unvollständig")
+        # Another upload may have committed while this body was streaming.
+        existing = clip_store.by_hash(sha)
+        if existing:
+            os.remove(tmp)
+            return web.json_response({**clip_json(request, existing), "duplicate": True}, status=201)
+        if clip_store.used_bytes() + written > config.max_storage_bytes:
+            raise web.HTTPInsufficientStorage(text="Speicherlimit erreicht")
         os.replace(tmp, path)
-    except (web.HTTPException, ConnectionResetError, asyncio.CancelledError) as exc:
+    except (web.HTTPException, OSError, asyncio.CancelledError) as exc:
         try:
             os.remove(tmp)
         except OSError:
@@ -656,7 +671,8 @@ async def api_upload(request: web.Request) -> web.Response:
 
     def num(key: str, default: float = 0) -> float:
         try:
-            return float(h.get(key, default))
+            value = float(h.get(key, default))
+            return value if math.isfinite(value) else default
         except ValueError:
             return default
     clip = {
@@ -687,7 +703,8 @@ async def api_by_hash(request: web.Request) -> web.Response:
     clip = clip_store.by_hash(request.match_info["sha"].lower())
     if not clip:
         return web.json_response({"exists": False}, status=404)
-    return web.json_response({**clip_json(request, clip), "exists": True})
+    return web.json_response({**clip_json(request, clip), "exists": True},
+                             headers={"Cache-Control": "no-store"})
 
 
 @require_auth
@@ -786,7 +803,7 @@ async def api_album_change(request: web.Request) -> web.Response:
 
 @require_auth
 async def api_list(request: web.Request) -> web.Response:
-    clips = sorted(clip_store.clips.values(), key=lambda c: c["created"], reverse=True)
+    clips = sorted(clip_store.clips.values(), key=lambda c: (-c["created"], c["id"]))
     return web.json_response({"clips": [clip_json(request, c) for c in clips],
                               "deleted": sorted(clip_store.deleted.keys()),
                               "storage": storage_info(), "server": VERSION,

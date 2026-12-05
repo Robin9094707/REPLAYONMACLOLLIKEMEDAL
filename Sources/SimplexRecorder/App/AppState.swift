@@ -384,7 +384,8 @@ final class AppState: ObservableObject {
             OverlayHUD.shared.show(symbol: "record.circle", title: "Speichere Clip …",
                                    subtitle: "Letzte \(durationLabel(Int(duration)))", tint: .systemRed, sticky: true)
         }
-        let maxBytes = Int64(settings.maxClipStorageGB) * 1_000_000_000
+        // In server-only mode, a failed upload must never sacrifice an unsynced clip.
+        let maxBytes = RemoteConfig.shared.serverOnlyClips ? 0 : Int64(settings.maxClipStorageGB) * 1_000_000_000
         let folder = settings.saveFolderURL
         DispatchQueue.global(qos: .userInitiated).async {
             let result = Result { try ClipExporter.writeClip(snapshot: snapshot, duration: duration, to: destination) }
@@ -410,20 +411,20 @@ final class AppState: ObservableObject {
                                        subtitle: "\(gameName) · \(Int(seconds.rounded())) s\(missingAudio ? " · ohne Ton" : "")",
                                        tint: .systemGreen)
             }
-            if settings.copyClipToClipboard {
+            if settings.copyClipToClipboard && !RemoteConfig.shared.serverOnlyClips {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.writeObjects([url as NSURL])
             }
-            if settings.revealAfterSave {
+            if settings.revealAfterSave && !RemoteConfig.shared.serverOnlyClips {
                 NSWorkspace.shared.activateFileViewerSelecting([url])
             }
-            if RemoteConfig.shared.autoUpload && ClipUploader.shared.isAvailable {
+            if (RemoteConfig.shared.autoUpload || RemoteConfig.shared.serverOnlyClips) && ClipUploader.shared.isAvailable {
                 ClipUploader.shared.upload(url, game: gameName)
             }
             if settings.showNotifications {
                 NotificationManager.shared.notify(title: "Clip gespeichert 🎬",
                                                   body: "\(gameName) · \(Int(seconds.rounded())) Sekunden\(missingAudio ? " · ohne Ton (kein Systemton empfangen)" : "") – klicken zum Anzeigen",
-                                                  fileURL: url)
+                                                  fileURL: RemoteConfig.shared.serverOnlyClips ? nil : url)
             }
         case .failure(let error):
             try? FileManager.default.removeItem(at: url)
