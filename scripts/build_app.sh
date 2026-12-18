@@ -16,6 +16,8 @@ swift --version
 
 DECK_TEST_DIR="$(mktemp -d)"
 trap 'rm -rf "$DECK_TEST_DIR"' EXIT
+swiftc Sources/SimplexRecorder/Core/ReplayContinuity.swift scripts/test_replay.swift -o "$DECK_TEST_DIR/replay-tests"
+"$DECK_TEST_DIR/replay-tests"
 swiftc Sources/SimplexRecorder/Deck/DeckModels.swift \
   Sources/SimplexRecorder/Deck/DeckCustomization.swift \
   Sources/SimplexRecorder/Deck/DeckGridInput.swift \

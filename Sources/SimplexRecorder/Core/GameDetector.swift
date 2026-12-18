@@ -38,6 +38,15 @@ final class GameDetector: ObservableObject {
     private var observers: [NSObjectProtocol] = []
     private var categoryCache: [String: Bool] = [:]
     private var missedScans = 0
+    private var minecraftProcess: NSRunningApplication?
+    private var continuity = ReplayContinuity()
+    private var spaceRescan: Task<Void, Never>?
+    private(set) var minecraftVisible = false
+
+    func tracksMinecraft(_ pid: pid_t) -> Bool {
+        guard let app = minecraftProcess else { return false }
+        return !app.isTerminated && app.processIdentifier == pid
+    }
     private var lastAppsSignature = ""
 
     // Launchers / stores – never recorded themselves.
@@ -98,6 +107,19 @@ final class GameDetector: ObservableObject {
             }
             observers.append(token)
         }
+        observers.append(nc.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification,
+                                        object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                self?.scan()
+                self?.spaceRescan?.cancel()
+                self?.spaceRescan = Task { @MainActor [weak self] in
+                    for delay in [350, 850, 1500] {
+                        do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+                        self?.scan()
+                    }
+                }
+            }
+        })
         let timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.scan() }
         }
@@ -111,12 +133,17 @@ final class GameDetector: ObservableObject {
     private struct WindowSummary {
         var largestSize: CGSize = .zero
         var largestID: UInt32 = 0
+        var visible = false
         var titles: [String] = []
         var hasGameSizedWindow: Bool { largestSize.width >= 320 && largestSize.height >= 240 }
     }
 
     func scan() {
-        let windows = Self.collectWindows()
+        if let app = minecraftProcess, app.isTerminated || settings.excludedApps.contains(Self.ruleKey(for: app)) {
+            minecraftProcess = nil
+            continuity = ReplayContinuity()
+        }
+        let windows = Self.collectWindows(trackedPID: minecraftProcess?.processIdentifier)
         let me = ProcessInfo.processInfo.processIdentifier
         var games: [DetectedGame] = []
         var apps: [RunningAppInfo] = []
@@ -125,7 +152,10 @@ final class GameDetector: ObservableObject {
             let pid = app.processIdentifier
             guard pid != me, !app.isTerminated else { continue }
             let summary = windows[pid]
-            let detection = classify(app, summary: summary)
+            var detection = classify(app, summary: summary)
+            if tracksMinecraft(pid), summary?.hasGameSizedWindow == true {
+                detection = "Minecraft Java Edition"
+            }
             let name = displayName(for: app, detection: detection)
 
             if app.activationPolicy == .regular {
@@ -133,7 +163,7 @@ final class GameDetector: ObservableObject {
                                            ruleKey: Self.ruleKey(for: app), icon: app.icon,
                                            detection: detection))
             }
-            if detection != nil {
+            if detection != nil && !(tracksMinecraft(pid) && summary?.hasGameSizedWindow != true) {
                 games.append(DetectedGame(pid: pid, name: name, bundleID: app.bundleIdentifier,
                                           windowSize: Self.rounded(summary?.largestSize ?? .zero),
                                           windowID: summary?.largestID ?? 0))
@@ -148,17 +178,45 @@ final class GameDetector: ObservableObject {
                 frontmostApp = info
             }
         }
+        // Keep only a previously identified, still living Java process across F11.
+        // Another foreground game and explicit exclusions always take precedence.
+        minecraftVisible = false
+        if let current = currentGame, let app = minecraftProcess, current.pid == app.processIdentifier {
+            let summary = windows[current.pid]
+            let hasWindow = summary?.hasGameSizedWindow == true
+            let keep = continuity.keepDuringSwitch(sameProcess: !app.isTerminated,
+                excluded: settings.excludedApps.contains(Self.ruleKey(for: app)),
+                hasWindow: hasWindow, now: ProcessInfo.processInfo.systemUptime)
+            if !hasWindow || !games.contains(where: { $0.pid == current.pid }) {
+                games.removeAll { $0.pid == current.pid }
+                if keep { games.append(current) }
+                else { missedScans = 2 }
+            }
+        }
         let chosen = games.first(where: { $0.pid == front })
             ?? games.first(where: { $0.pid == currentGame?.pid })
             ?? games.max(by: { $0.windowSize.width * $0.windowSize.height < $1.windowSize.width * $1.windowSize.height })
 
         if let chosen {
             missedScans = 0
+            if !tracksMinecraft(chosen.pid) {
+                let app = NSRunningApplication(processIdentifier: chosen.pid)
+                let titles = windows[chosen.pid]?.titles ?? []
+                if let app, isJavaLike(app), titles.contains(where: Self.isMinecraftWindowTitle) {
+                    minecraftProcess = app
+                } else {
+                    minecraftProcess = nil
+                }
+                continuity = ReplayContinuity()
+            }
+            minecraftVisible = tracksMinecraft(chosen.pid) && windows[chosen.pid]?.visible == true
             if chosen != currentGame { currentGame = chosen }
         } else if let current = currentGame {
             missedScans += 1
             let stillAlive = NSRunningApplication(processIdentifier: current.pid).map { !$0.isTerminated } ?? false
-            if missedScans >= 2 || !stillAlive {
+            let excluded = NSRunningApplication(processIdentifier: current.pid)
+                .map { settings.excludedApps.contains(Self.ruleKey(for: $0)) } ?? false
+            if missedScans >= 2 || !stillAlive || excluded {
                 currentGame = nil
                 missedScans = 0
             }
@@ -193,7 +251,7 @@ final class GameDetector: ObservableObject {
 
         // Minecraft Java Edition runs inside a plain `java` process.
         if isJavaLike(app),
-           summary.titles.contains(where: { $0.localizedCaseInsensitiveContains("minecraft") }),
+           summary.titles.contains(where: Self.isMinecraftWindowTitle),
            !bundleID.localizedCaseInsensitiveContains("launcher") {
             return "Minecraft Java Edition"
         }
@@ -273,19 +331,25 @@ final class GameDetector: ObservableObject {
         CGSize(width: (size.width / 8).rounded() * 8, height: (size.height / 8).rounded() * 8)
     }
 
-    private static func collectWindows() -> [pid_t: WindowSummary] {
+    private static func collectWindows(trackedPID: pid_t? = nil) -> [pid_t: WindowSummary] {
         guard let list = CGWindowListCopyWindowInfo([.excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return [:]
         }
         var result: [pid_t: WindowSummary] = [:]
         for window in list {
             guard let pidNumber = window[kCGWindowOwnerPID as String] as? Int,
-                  let layer = window[kCGWindowLayer as String] as? Int, layer == 0 else { continue }
+                  let layer = window[kCGWindowLayer as String] as? Int else { continue }
             let pid = pid_t(pidNumber)
+            let visible = (window[kCGWindowIsOnscreen as String] as? Bool) == true
+            let tracked = trackedPID == pid
+            guard layer == 0 || (tracked && visible && layer > 0) else { continue }
             var summary = result[pid] ?? WindowSummary()
             if let boundsDict = window[kCGWindowBounds as String] as? NSDictionary,
                let rect = CGRect(dictionaryRepresentation: boundsDict as CFDictionary),
-               rect.width * rect.height > summary.largestSize.width * summary.largestSize.height {
+               (!tracked || (rect.width >= 320 && rect.height >= 240)),
+               (tracked && visible != summary.visible ? visible :
+                    rect.width * rect.height > summary.largestSize.width * summary.largestSize.height) {
+                summary.visible = visible
                 summary.largestSize = rect.size
                 summary.largestID = (window[kCGWindowNumber as String] as? UInt32)
                     ?? UInt32(truncatingIfNeeded: (window[kCGWindowNumber as String] as? Int) ?? 0)

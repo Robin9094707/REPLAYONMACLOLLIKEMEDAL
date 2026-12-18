@@ -141,6 +141,7 @@ enum LaunchAgentManager {
 
     /// Really quit: unload the agent so launchd doesn't bring us back (until next login).
     static func quitForReal() -> Never {
+        NotificationManager.shared.clear()
         UserDefaults.standard.synchronize()
         if isLaunchedByAgent {
             // bootout sends SIGTERM to this process; exit ourselves right after as a fallback.

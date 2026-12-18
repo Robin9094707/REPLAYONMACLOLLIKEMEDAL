@@ -44,6 +44,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        NotificationManager.shared.clear()
+    }
+
     /// Makes sure exactly one instance runs – preferably the one supervised by launchd.
     private func resolveSingleInstance() {
         let settings = AppSettings.shared

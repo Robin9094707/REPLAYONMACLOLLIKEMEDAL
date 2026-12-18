@@ -18,10 +18,12 @@ struct CaptureConfig: Equatable {
 
 enum ReplayEngineError: LocalizedError {
     case noDisplay
+    case windowUnavailable
     case encoderFailed(OSStatus)
 
     var errorDescription: String? {
         switch self {
+        case .windowUnavailable: return "Spielfenster wird neu verbunden …"
         case .noDisplay: return "Kein Bildschirm zum Aufnehmen gefunden."
         case .encoderFailed(let status): return "Video-Encoder konnte nicht gestartet werden (\(status))."
         }
@@ -33,7 +35,11 @@ enum ReplayEngineError: LocalizedError {
 final class ReplayEngine: NSObject, SCStreamOutput, SCStreamDelegate {
     let buffer = ReplayBuffer()
 
-    private var scStream: SCStream?
+    private var currentVideoStream: SCStream?
+    private var scStream: SCStream? {
+        get { stateLock.lock(); defer { stateLock.unlock() }; return currentVideoStream }
+        set { stateLock.lock(); currentVideoStream = newValue; stateLock.unlock() }
+    }
     /// Separate audio-only stream for the *whole* system sound (excluding this app).
     /// Per-app audio attribution is unreliable for games launched through launchers
     /// (e.g. Minecraft Java runs in a `java` child process of the launcher).
@@ -78,6 +84,13 @@ final class ReplayEngine: NSObject, SCStreamOutput, SCStreamDelegate {
 
     // MARK: Start / Stop
 
+    private func beginIfConnected() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        _isRunning = currentVideoStream != nil
+        return _isRunning
+    }
+
     func start(game: DetectedGame?, config: CaptureConfig) async throws {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
         guard !content.displays.isEmpty else { throw ReplayEngineError.noDisplay }
@@ -85,7 +98,8 @@ final class ReplayEngine: NSObject, SCStreamOutput, SCStreamDelegate {
         var mainWindow: SCWindow?
         if let game {
             let candidates = content.windows.filter {
-                $0.owningApplication?.processID == game.pid && $0.windowLayer == 0
+                $0.owningApplication?.processID == game.pid
+                    && ($0.windowLayer == 0 || $0.windowID == game.windowID)
                     && $0.frame.width >= 100 && $0.frame.height >= 100
             }
             mainWindow = candidates.first { game.windowID != 0 && $0.windowID == game.windowID }
@@ -101,6 +115,14 @@ final class ReplayEngine: NSObject, SCStreamOutput, SCStreamDelegate {
         var sourceRect: CGRect?
         windowMode = false
 
+        // A disappearing window during F11 must not turn a restricted capture
+        // into a desktop recording, even if ScreenCaptureKit has lost the app.
+        if game != nil && config.target == .gameWindow && mainWindow == nil {
+            throw ReplayEngineError.windowUnavailable
+        }
+        if game != nil && config.target == .gameDisplay && gameApp == nil {
+            throw ReplayEngineError.windowUnavailable
+        }
         if config.target == .gameWindow, let window = mainWindow {
             // Only the game window, independent of where it sits on screen. The output is a
             // fixed canvas with the display's aspect ratio: fullscreen fills it exactly,
@@ -179,7 +201,12 @@ final class ReplayEngine: NSObject, SCStreamOutput, SCStreamDelegate {
 
         videoQueue.sync { self.encoder = encoder }
         outputSize = CGSize(width: width, height: height)
-        setRunning(true)
+        // The video delegate can report a stop while the separate audio
+        // stream is still starting. Do not mark a dead stream as running.
+        guard beginIfConnected() else {
+            await stop()
+            throw ReplayEngineError.windowUnavailable
+        }
     }
 
     private func startStream(filter: SCContentFilter, width: Int, height: Int, fps: Int,
@@ -199,8 +226,13 @@ final class ReplayEngine: NSObject, SCStreamOutput, SCStreamDelegate {
 
         let stream = SCStream(filter: filter, configuration: sc, delegate: self)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: videoQueue)
-        try await stream.startCapture()
-        self.scStream = stream
+        scStream = stream
+        do {
+            try await stream.startCapture()
+        } catch {
+            scStream = nil
+            throw error
+        }
         self.videoFilter = filter
         self.videoConfig = sc
     }
@@ -231,6 +263,29 @@ final class ReplayEngine: NSObject, SCStreamOutput, SCStreamDelegate {
             DiagnosticsLog.write("window resized to \(Int(size.width))x\(Int(size.height)) – crop updated")
         } catch {
             DiagnosticsLog.write("updateConfiguration failed: \(error)")
+        }
+    }
+
+    /// Rebind an F11 replacement window without resetting the encoder, audio or GOP.
+    func followReplacement(_ game: DetectedGame) async -> Bool {
+        guard windowMode, let stream = scStream, isRunning, game.windowID != 0 else { return false }
+        do {
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+            guard !content.displays.isEmpty, let window = content.windows.first(where: {
+                $0.windowID == game.windowID && $0.owningApplication?.processID == game.pid
+            }), stream === scStream, isRunning else { return false }
+            let filter = SCContentFilter(desktopIndependentWindow: window)
+            try await stream.updateContentFilter(filter)
+            guard stream === scStream, isRunning else { return false }
+            videoFilter = filter
+            displayPointSize = Self.display(for: window.frame, in: content.displays).frame.size
+            lastWindowSize = .zero
+            await updateWindowGeometry(size: window.frame.size)
+            DiagnosticsLog.write("Replay reattached to window \(game.windowID) pid \(game.pid)")
+            return stream === scStream && isRunning
+        } catch {
+            DiagnosticsLog.write("Replay reattach failed: \(error)")
+            return false
         }
     }
 
@@ -329,6 +384,7 @@ final class ReplayEngine: NSObject, SCStreamOutput, SCStreamDelegate {
     func stop() async {
         setRunning(false)
         if let stream = scStream {
+            scStream = nil
             try? await stream.stopCapture()
         }
         audioFilter = nil
@@ -393,8 +449,10 @@ final class ReplayEngine: NSObject, SCStreamOutput, SCStreamDelegate {
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard sampleBuffer.isValid else { return }
         if type == .screen {
-            if stream === audioStream { return }
+            guard stream === scStream else { return }
             handleVideo(sampleBuffer)
+        } else if stream !== audioStream {
+            return
         } else if type == .audio {
             if let fixed = alignedToHostClock(sampleBuffer, offset: &audioOffset) {
                 buffer.appendAudio(fixed)
@@ -466,8 +524,13 @@ final class ReplayEngine: NSObject, SCStreamOutput, SCStreamDelegate {
             audioStream = nil
             return
         }
-        let wasRunning = isRunning
-        setRunning(false)
+        // A delayed stop from a retired audio or video stream cannot tear down its successor.
+        stateLock.lock()
+        guard stream === currentVideoStream else { stateLock.unlock(); return }
+        currentVideoStream = nil
+        let wasRunning = _isRunning
+        _isRunning = false
+        stateLock.unlock()
         if let audio = audioStream {
             audioStream = nil
             Task { try? await audio.stopCapture() }

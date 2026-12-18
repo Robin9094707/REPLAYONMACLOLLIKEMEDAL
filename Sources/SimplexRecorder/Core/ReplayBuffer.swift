@@ -17,6 +17,8 @@ final class ReplayBuffer {
     private var audio: [CMSampleBuffer] = []
     private var mic: [CMSampleBuffer] = []
     private var videoBytes = 0
+    private var lastFrameUptime: TimeInterval = 0
+    var lastVideoFrame: TimeInterval { locked { lastFrameUptime } }
     private var _maxSeconds: Double = 33
     private var audioAppendCounter = 0
 
@@ -52,6 +54,7 @@ final class ReplayBuffer {
 
     func appendVideo(_ sample: CMSampleBuffer) {
         locked {
+            lastFrameUptime = ProcessInfo.processInfo.systemUptime
             video.append(sample)
             videoBytes += sample.totalSampleSize
             if Self.isKeyframe(sample) { trimLocked() }
@@ -80,6 +83,7 @@ final class ReplayBuffer {
 
     func clear() {
         locked {
+            lastFrameUptime = 0
             video.removeAll()
             audio.removeAll()
             mic.removeAll()

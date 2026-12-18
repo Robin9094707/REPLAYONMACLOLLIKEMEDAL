@@ -67,7 +67,21 @@ struct GeneralSettingsView: View {
                 Button("Clip-Einblendung testen", systemImage: "play.rectangle") {
                     OverlayHUD.shared.showClip(subtitle: "Beispiel · \(settings.replayDuration) s · keine Datei erstellt", preview: true)
                 }
-                Toggle("Mitteilung in der Mitteilungszentrale", isOn: $settings.showNotifications)
+                Toggle("Temporäre Mitteilungen (5 Sekunden)", isOn: $settings.showNotifications)
+                    .onChange(of: settings.showNotifications) { _, enabled in
+                        if !enabled { NotificationManager.shared.clear() }
+                    }
+                if settings.showNotifications {
+                    HStack {
+                        Text("Simplex entfernt seine Hinweise automatisch aus der Mitteilungszentrale.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Mitteilung testen") {
+                            NotificationManager.shared.notify(title: "Simplex Suite", body: "Dieser Testhinweis verschwindet nach 5 Sekunden.")
+                        }
+                        .disabled(!notificationsGranted)
+                    }
+                }
                 Toggle("Clip automatisch in die Zwischenablage kopieren (zum Einfügen in Discord)", isOn: $settings.copyClipToClipboard)
                 Toggle("Clip nach dem Speichern im Finder zeigen", isOn: $settings.revealAfterSave)
                 Toggle("Puffer-Sekunden neben dem Menüleisten-Symbol anzeigen", isOn: $settings.menuBarShowsTimer)

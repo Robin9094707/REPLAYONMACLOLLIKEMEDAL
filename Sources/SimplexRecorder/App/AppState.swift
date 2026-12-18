@@ -31,6 +31,9 @@ final class AppState: ObservableObject {
     private let engine = ReplayEngine()
 
     private var activeSignature: String?
+    private var activeConfig: CaptureConfig?
+    private var videoHealth = ReplayContinuity()
+    private var streamStarted: TimeInterval = 0
     private var activeGameName: String?
     private var transition: Task<Void, Never>?
     private var retryTask: Task<Void, Never>?
@@ -168,6 +171,17 @@ final class AppState: ObservableObject {
         let rounded = min(seconds, Double(settings.bufferSeconds - 3)).rounded()
         if rounded != bufferedSeconds { bufferedSeconds = rounded }
         engine.checkAudioHealth()
+        if let game = detector.currentGame, detector.tracksMinecraft(game.pid),
+           engine.isRunning, activeSignature != nil, !settings.isPausedNow,
+           videoHealth.needsRepair(foreground: detector.minecraftVisible &&
+               NSWorkspace.shared.frontmostApplication?.processIdentifier == game.pid,
+               lastFrame: engine.buffer.lastVideoFrame, started: streamStarted,
+               now: ProcessInfo.processInfo.systemUptime) {
+            DiagnosticsLog.write("Minecraft video stalled – refreshing capture")
+            activeSignature = nil
+            detector.scan()
+            scheduleReevaluate()
+        }
         let audio = engine.isRunning ? min(engine.buffer.audioSeconds, Double(settings.replayDuration)).rounded() : 0
         if audio != audioBufferedSeconds { audioBufferedSeconds = audio }
         let mb = engine.buffer.approximateBytes / 1_000_000
@@ -210,7 +224,10 @@ final class AppState: ObservableObject {
 
         // Different game (or game ↔ screen) than the buffered footage → start fresh.
         let owner = game?.pid ?? -1
-        if owner != bufferOwnerPID {
+        let sameOwner = owner == bufferOwnerPID
+        if !sameOwner {
+            await stopEngine()
+            videoHealth = ReplayContinuity()
             discardBuffer(reason: "neues Spiel")
             bufferOwnerPID = owner
         }
@@ -224,10 +241,20 @@ final class AppState: ObservableObject {
             return
         }
 
+        if sameOwner, let game, detector.tracksMinecraft(game.pid), config.target == .gameWindow,
+           activeSignature != nil, activeConfig == config, engine.isRunning,
+           await engine.followReplacement(game) {
+            activeSignature = signature
+            streamStarted = ProcessInfo.processInfo.systemUptime
+            return
+        }
+
         await stopEngine()
         do {
             try await engine.start(game: game, config: config)
             activeSignature = signature
+            activeConfig = config
+            streamStarted = ProcessInfo.processInfo.systemUptime
             activeGameName = game?.name ?? "Bildschirm"
             status = .recording(activeGameName ?? "Bildschirm")
             if let game, game.pid != lastAnnouncedPID {
@@ -237,7 +264,7 @@ final class AppState: ObservableObject {
             retryTask?.cancel()
         } catch {
             status = .error(error.localizedDescription)
-            scheduleRetry(after: 8)
+            scheduleRetry(after: game.map { detector.tracksMinecraft($0.pid) } == true ? 1 : 8)
         }
     }
 
@@ -266,9 +293,16 @@ final class AppState: ObservableObject {
     }
 
     private func handleUnexpectedStop(_ error: Error) {
+        guard !engine.isRunning else { return }
+        DiagnosticsLog.write("Capture interrupted: \(error)")
         activeSignature = nil
         if case .recording = status { status = .error("Aufnahme unterbrochen – starte neu …") }
-        scheduleRetry(after: 3)
+        if let game = detector.currentGame, detector.tracksMinecraft(game.pid) {
+            detector.scan()
+            scheduleRetry(after: 0.6)
+        } else {
+            scheduleRetry(after: 3)
+        }
     }
 
     private func scheduleRetry(after seconds: Double) {
@@ -373,7 +407,9 @@ final class AppState: ObservableObject {
             destination = try makeClipURL(gameName: gameName)
         } catch {
             NSSound.beep()
-            NotificationManager.shared.notify(title: "Speichern fehlgeschlagen", body: error.localizedDescription)
+            if settings.showNotifications {
+                NotificationManager.shared.notify(title: "Speichern fehlgeschlagen", body: error.localizedDescription)
+            }
             return
         }
 
@@ -430,8 +466,10 @@ final class AppState: ObservableObject {
                 OverlayHUD.shared.show(symbol: "exclamationmark.triangle.fill", title: "Speichern fehlgeschlagen",
                                        subtitle: error.localizedDescription, tint: .systemOrange)
             }
-            NotificationManager.shared.notify(title: "Clip konnte nicht gespeichert werden",
-                                              body: error.localizedDescription)
+            if settings.showNotifications {
+                NotificationManager.shared.notify(title: "Clip konnte nicht gespeichert werden",
+                                                  body: error.localizedDescription)
+            }
         }
         refreshLibrary()
     }
