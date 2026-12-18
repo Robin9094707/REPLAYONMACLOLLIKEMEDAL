@@ -8,6 +8,21 @@ import SwiftUI
 final class OverlayHUD {
     static let shared = OverlayHUD()
 
+    // A transfer can start and finish in the very same run-loop turn as a save.
+    // Keep its status on a different panel and timer from the clip receipt.
+    private static let receipt = OverlayHUD()
+
+    func showClip(subtitle: String, preview: Bool = false) {
+        hideTask?.cancel()
+        panel?.orderOut(nil)
+        let card = Self.receipt
+        card.model.isReceipt = true
+        card.model.title = preview ? "Vorschau · Clip gespeichert" : "Clip gespeichert"
+        card.model.subtitle = subtitle
+        card.model.pulse.toggle()
+        card.present(duration: 3.2)
+    }
+
     private var panel: NSPanel?
     private var hideTask: Task<Void, Never>?
     private let model = HUDModel()
@@ -92,7 +107,9 @@ final class OverlayHUD {
         let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
         guard let frame = screen?.frame else { return }
         let size = panel.frame.size
-        panel.setFrameOrigin(NSPoint(x: frame.midX - size.width / 2, y: frame.maxY - size.height - 40))
+        let belowReceipt = self !== Self.receipt && Self.receipt.panel?.isVisible == true
+        let topInset: CGFloat = belowReceipt ? 138 : 40
+        panel.setFrameOrigin(NSPoint(x: frame.midX - size.width / 2, y: frame.maxY - size.height - topInset))
     }
 }
 
@@ -103,6 +120,7 @@ final class HUDModel: ObservableObject {
     @Published var subtitle: String?
     @Published var tint: Color = .green
     @Published var pulse = false
+    @Published var isReceipt = false
     @Published var hero = false
     @Published var detail = ""
     @Published var appeared = true
@@ -115,7 +133,7 @@ struct HUDView: View {
     var body: some View {
         Group {
             if model.hero { hero }
-            else if model.title == "Clip gespeichert" {
+            else if model.isReceipt {
                 ClipReceipt(model: model).id(model.pulse)
             } else { toast }
         }
@@ -221,13 +239,17 @@ private struct ClipReceipt: View {
             Spacer(minLength: 0)
             Image(systemName: "film.stack").font(.title2).foregroundStyle(.secondary)
         }
-        .padding(16).frame(width: 366)
+        .padding(16).frame(width: 390)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22))
+        .background(
+            LinearGradient(colors: [.mint.opacity(0.25), .indigo.opacity(0.18)], startPoint: .topLeading, endPoint: .bottomTrailing),
+            in: RoundedRectangle(cornerRadius: 22))
         .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(
             LinearGradient(colors: [.mint.opacity(0.65), .white.opacity(0.1)], startPoint: .topLeading, endPoint: .bottomTrailing)))
         .shadow(color: .black.opacity(0.28), radius: 8, y: 4)
         .padding(10)
-        .offset(y: revealed ? 0 : -10)
+        .scaleEffect(revealed || reduceMotion ? 1 : 0.90, anchor: .top)
+        .offset(y: revealed || reduceMotion ? 0 : -18)
         .onAppear {
             withAnimation(reduceMotion ? nil : .spring(response: 0.48, dampingFraction: 0.8)) { revealed = true }
         }

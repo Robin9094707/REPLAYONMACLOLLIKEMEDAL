@@ -14,14 +14,16 @@ struct DashboardView: View {
     var body: some View {
         VStack(spacing: 12) {
             header
-            statsGrid
             clipCard
+            statsGrid
             toolsRow
             appsSection
             footer
         }
         .padding(14)
-        .frame(width: 380)
+        .frame(width: 404)
+        .background(LinearGradient(colors: [Color.indigo.opacity(0.11), .clear, Color.teal.opacity(0.05)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing))
         .onAppear { monitor.acquire("dashboard", perApp: true) }
         .onDisappear { monitor.release("dashboard") }
     }
@@ -32,10 +34,36 @@ struct DashboardView: View {
         HStack(spacing: 10) {
             AppBadge(size: 34)
             VStack(alignment: .leading, spacing: 1) {
-                Text("Simplex Suite").font(.system(size: 15, weight: .bold, design: .rounded))
+                HStack(spacing: 6) {
+                    Text("Simplex Suite").font(.system(size: 15, weight: .bold, design: .rounded))
+                    if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+                        Text(version).font(.caption2.weight(.semibold)).monospacedDigit()
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(.thinMaterial, in: Capsule())
+                    }
+                }
                 Text(state.statusLine).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
+            Menu {
+                Button("Clip-Einblendung testen", systemImage: "play.rectangle") {
+                    open { OverlayHUD.shared.showClip(subtitle: "Beispiel · \(settings.replayDuration) s · keine Datei erstellt", preview: true) }
+                }
+                Toggle("Einblendung im Spiel", isOn: $settings.showOverlay)
+                Button("Server & automatische Ablage …", systemImage: "icloud") {
+                    open { WindowManager.shared.showSettings(tab: .remote) }
+                }
+                Divider()
+                Button("Neueste Version laden …", systemImage: "arrow.down.circle") {
+                    if let url = URL(string: "https://github.com/Robin9094707/REPLAYONMACLOLLIKEMEDAL/releases/latest") {
+                        open { NSWorkspace.shared.open(url) }
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle").font(.title3)
+            }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .help("Einblendung testen, Server und Updates")
             Button { open { WindowManager.shared.showSettings() } } label: {
                 Image(systemName: "gearshape.fill").font(.system(size: 15))
             }
@@ -81,6 +109,7 @@ struct DashboardView: View {
                     .toggleStyle(.switch).controlSize(.mini).labelsHidden()
                     .help("Clipping an/aus")
             }
+            quickClips
             HStack(spacing: 6) {
                 DashButton(symbol: "scissors", title: "\(settings.replayDuration) s", tint: .red) { state.saveClip() }
                     .disabled(!state.canSaveClip)
@@ -90,7 +119,7 @@ struct DashboardView: View {
                 }
                 DashButton(symbol: "camera", title: "Foto", tint: .blue) { state.takeScreenshot() }
                     .disabled(!state.isRecording)
-                DashButton(symbol: "film.stack", title: "Clips", tint: .indigo) {
+                DashButton(symbol: "film.stack", title: "Mediathek", tint: .indigo) {
                     open { WindowManager.shared.showSettings(tab: .clips) }
                 }
             }
@@ -126,7 +155,27 @@ struct DashboardView: View {
             }
         }
         .padding(12)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.secondary.opacity(0.08)))
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 18))
+        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(
+            LinearGradient(colors: [.indigo.opacity(0.45), .mint.opacity(0.30)], startPoint: .topLeading, endPoint: .bottomTrailing)))
+    }
+
+    private var quickClips: some View {
+        VStack(spacing: 8) {
+            ProgressView(value: min(max(state.bufferedSeconds, 0) / Double(max(1, settings.replayDuration)), 1.0))
+                .progressViewStyle(.linear).tint(.mint)
+                .accessibilityLabel("Replay-Puffer")
+            HStack(spacing: 5) {
+                Label("Schnellclip", systemImage: "bolt.fill").font(.caption.weight(.medium))
+                Spacer(minLength: 0)
+                ForEach([5, 10, 15, 30, 60], id: \.self) { seconds in
+                    Button("\(seconds) s") { state.saveClip(seconds: seconds) }
+                        .buttonStyle(.bordered).controlSize(.small)
+                        .disabled(!state.canSaveClip || state.bufferedSeconds < Double(seconds))
+                        .help("Letzte \(seconds) Sekunden speichern, sobald genug Material im Puffer ist")
+                }
+            }
+        }
     }
 
     // MARK: Tools
@@ -183,7 +232,7 @@ struct DashboardView: View {
             RemoteBadge { open { WindowManager.shared.showSettings(tab: .remote) } }
             Button("Clip-Ordner") { open { state.openClipFolder() } }
             Spacer()
-            if let last = state.lastSavedClip {
+            if let last = state.lastSavedClip, FileManager.default.fileExists(atPath: last.path) {
                 Button("Letzter Clip") { open { ClipEditor.shared.open(last, game: "") } }
                 Spacer()
             }

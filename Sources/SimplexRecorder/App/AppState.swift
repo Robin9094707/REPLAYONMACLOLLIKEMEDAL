@@ -406,9 +406,7 @@ final class AppState: ObservableObject {
             clipsThisSession += 1
             if settings.playSound { NSSound(named: NSSound.Name(settings.clipSound))?.play() }
             if settings.showOverlay {
-                OverlayHUD.shared.show(symbol: "checkmark.circle.fill", title: "Clip gespeichert",
-                                       subtitle: "\(gameName) · \(Int(seconds.rounded())) s\(missingAudio ? " · ohne Ton" : "")",
-                                       tint: .systemGreen)
+                OverlayHUD.shared.showClip(subtitle: "\(gameName) · \(Int(seconds.rounded())) s\(missingAudio ? " · ohne Ton" : "")")
             }
             if settings.copyClipToClipboard && !RemoteConfig.shared.serverOnlyClips {
                 NSPasteboard.general.clearContents()
@@ -426,7 +424,7 @@ final class AppState: ObservableObject {
                                                   fileURL: RemoteConfig.shared.serverOnlyClips ? nil : url)
             }
         case .failure(let error):
-            try? FileManager.default.removeItem(at: url)
+            // ClipExporter owns and removes only its private staging file.
             NSSound.beep()
             if settings.showOverlay {
                 OverlayHUD.shared.show(symbol: "exclamationmark.triangle.fill", title: "Speichern fehlgeschlagen",

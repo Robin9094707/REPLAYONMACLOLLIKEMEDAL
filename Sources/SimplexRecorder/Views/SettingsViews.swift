@@ -64,6 +64,9 @@ struct GeneralSettingsView: View {
                     }
                 }
                 Toggle("Einblendung im Spiel („Clip gespeichert“)", isOn: $settings.showOverlay)
+                Button("Clip-Einblendung testen", systemImage: "play.rectangle") {
+                    OverlayHUD.shared.showClip(subtitle: "Beispiel · \(settings.replayDuration) s · keine Datei erstellt", preview: true)
+                }
                 Toggle("Mitteilung in der Mitteilungszentrale", isOn: $settings.showNotifications)
                 Toggle("Clip automatisch in die Zwischenablage kopieren (zum Einfügen in Discord)", isOn: $settings.copyClipToClipboard)
                 Toggle("Clip nach dem Speichern im Finder zeigen", isOn: $settings.revealAfterSave)
