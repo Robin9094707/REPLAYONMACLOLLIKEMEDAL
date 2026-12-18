@@ -62,7 +62,7 @@ except ImportError:  # pragma: no cover
     print("Bitte zuerst installieren:  pip install aiohttp", file=sys.stderr)
     raise
 
-VERSION = "1.3.1"
+VERSION = "1.4.0"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.environ.get("SIMPLEX_CONFIG", os.path.join(BASE_DIR, "simplex_relay.json"))
 MAX_MESSAGE = 16 * 1024 * 1024
@@ -1471,6 +1471,11 @@ padding:10px 10px 10px 20px;border-radius:18px;background:#181826f0;border:1px s
   <div class="acts">
    <a class="btn" id="tdl"><span class="i-dl"></span>Download</a>
    <a class="btn" id="topen" target="_blank" rel="noopener"><span class="i-ext"></span>Seite öffnen</a>
+   <button class="btn" id="tback" title="5 Sekunden zurück (J)">−5 s</button>
+   <button class="btn" id="tplay" title="Wiedergabe umschalten (K)">Pause</button>
+   <button class="btn" id="tforward" title="5 Sekunden vor (L)">+5 s</button>
+   <button class="btn" id="tloop" aria-pressed="false">Schleife aus</button>
+   <button class="btn" id="tspeed" title="Wiedergabetempo ändern">1×</button>
    <button class="btn" id="tfull"><span class="i-full"></span>Vollbild</button>
    <button class="btn" id="tAlbum">Zum Album</button><button class="btn" id="tRemove" hidden>Aus Album entfernen</button><button class="btn danger" id="tdel"><span class="i-trash"></span>Löschen</button>
   </div>
@@ -1729,6 +1734,25 @@ function closeT(fromPop){const v=$('#tvid');v.pause();v.removeAttribute('src');v
 window.onpopstate=()=>{if($('#th').classList.contains('show'))closeT(true)};
 $('#tclose').onclick=()=>closeT();$('#tprev').onclick=()=>openT(S.cur-1);$('#tnext').onclick=()=>openT(S.cur+1);
 $('#tcopy').onclick=()=>copy($('#tlink').value);
+const cinema=$('#tvid');
+function jump(seconds){
+ if(Number.isFinite(cinema.duration))cinema.currentTime=Math.max(0,Math.min(cinema.duration,cinema.currentTime+seconds));
+}
+$('#tback').onclick=()=>jump(-5);
+$('#tforward').onclick=()=>jump(5);
+cinema.onplay=()=>$('#tplay').textContent='Pause';
+cinema.onpause=()=>$('#tplay').textContent='Abspielen';
+$('#tplay').onclick=()=>cinema.paused?cinema.play().catch(()=>toast('Wiedergabe fehlgeschlagen')):cinema.pause();
+$('#tloop').onclick=()=>{
+ cinema.loop=!cinema.loop;
+ $('#tloop').setAttribute('aria-pressed',String(cinema.loop));
+ $('#tloop').textContent=cinema.loop?'Schleife an':'Schleife aus';
+};
+$('#tspeed').onclick=()=>{
+ const rates=[0.25,0.5,1,1.5,2];
+ cinema.defaultPlaybackRate=cinema.playbackRate=rates[(rates.indexOf(cinema.playbackRate)+1)%rates.length];
+};
+cinema.onratechange=()=>$('#tspeed').textContent=cinema.playbackRate+'×';
 $('#tfull').onclick=()=>{const v=$('#tvid');(v.requestFullscreen||v.webkitEnterFullscreen||v.webkitRequestFullscreen).call(v)};
 $('#tdel').onclick=async()=>{const c=S.vis[S.cur];if(!c)return;if(!await ask('Clip löschen?',`„${c.name}“ wird vom Server, vom Mac und vom iPhone entfernt.`))return;
  const r=await api('/api/clips/'+c.id,{method:'DELETE'});if(!r.ok){toast('Löschen fehlgeschlagen');return}S.clips=S.clips.filter(x=>x.id!==c.id);S.active='';render();toast('Clip gelöscht');closeT()};
@@ -1736,7 +1760,11 @@ const tn=$('#tname');tn.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();tn.
 tn.onblur=async()=>{const c=S.vis[S.cur];const n=tn.textContent.trim();if(!c||!n||n===c.name)return;c.name=n;
  await api('/api/clips/'+c.id,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:n})});toast('Umbenannt');render()};
 document.addEventListener('keydown',e=>{if($('#modal').classList.contains('show')||$('#albumDialog').open||!$('#th').classList.contains('show')||e.target.isContentEditable||e.target.tagName==='INPUT')return;
- if(e.key==='Escape')closeT();else if(e.key==='ArrowLeft'&&S.cur>0)openT(S.cur-1);else if(e.key==='ArrowRight'&&S.cur<S.vis.length-1)openT(S.cur+1);
+ if(e.ctrlKey||e.altKey||e.metaKey||e.target.matches('select,textarea'))return;
+ if(e.key.toLowerCase()==='j')jump(-5);
+ else if(e.key.toLowerCase()==='k')$('#tplay').click();
+ else if(e.key.toLowerCase()==='l')jump(5);
+ else if(e.key==='Escape')closeT();else if(e.key==='ArrowLeft'&&S.cur>0)openT(S.cur-1);else if(e.key==='ArrowRight'&&S.cur<S.vis.length-1)openT(S.cur+1);
  else if(e.key==='f'||e.key==='F')$('#tfull').click();else if(e.key==='Delete'||e.key==='Backspace')$('#tdel').click()});
 let sx=0;$('.tv').addEventListener('touchstart',e=>{sx=e.touches[0].clientX},{passive:true});
 $('.tv').addEventListener('touchend',e=>{const d=e.changedTouches[0].clientX-sx;if(Math.abs(d)>70){if(d<0&&S.cur<S.vis.length-1)openT(S.cur+1);if(d>0&&S.cur>0)openT(S.cur-1)}},{passive:true});

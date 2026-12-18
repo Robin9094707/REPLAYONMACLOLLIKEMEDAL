@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import AppKit
 import AVKit
@@ -50,7 +51,7 @@ struct ClipsView: View {
     @EnvironmentObject private var settings: AppSettings
     @ObservedObject private var uploader = ClipUploader.shared
     @ObservedObject private var config = RemoteConfig.shared
-    @State private var playing: RelayLibraryClip?
+    @State private var playing: CinemaSession?
     @State private var confirmCleanup = false
     @State private var exportError: String?
     @State private var exporting = false
@@ -151,10 +152,10 @@ struct ClipsView: View {
                                           alignment: .leading, spacing: 20) {
                                     ForEach(section.clips) { clip in
                                         if let local = clip.local {
-                                            ClipCard(clip: local, onDelete: { pendingDelete = local },
+                                            ClipCard(clip: local, onPlay: { playing = CinemaSession(shown, clip) }, onDelete: { pendingDelete = local },
                                                      onAlbum: { manageAlbums(for: local) })
                                         } else if let cloud = clip.cloud {
-                                            ServerClipCard(clip: cloud, onPlay: { playing = cloud },
+                                            ServerClipCard(clip: cloud, onPlay: { playing = CinemaSession(shown, clip) },
                                                            onAlbum: { albumClips = [cloud.id]; albumsOpen = true },
                                                            onExport: { export(cloud) })
                                         }
@@ -184,8 +185,8 @@ struct ClipsView: View {
             AppState.shared.refreshLibrary()
             Task { await uploader.sync() }
         }
-        .sheet(item: $playing) { clip in
-            AlbumClipPlayer(clip: clip).frame(minWidth: 720, minHeight: 450)
+        .sheet(item: $playing) { session in
+            ClipCinema(session: session)
         }
         .alert("Download fehlgeschlagen", isPresented: Binding(
             get: { exportError != nil }, set: { if !$0 { exportError = nil } })) {
@@ -481,6 +482,7 @@ extension LinearGradient {
 
 struct ClipCard: View {
     let clip: Clip
+    var onPlay: () -> Void
     var onDelete: () -> Void = {}
     var onAlbum: (() -> Void)?
     @ObservedObject private var uploader = ClipUploader.shared
@@ -539,6 +541,7 @@ struct ClipCard: View {
                 previewing = false
             }
         }
+        .onDisappear { hoverTask?.cancel(); previewing = false }
         .onTapGesture(count: 2) { ClipEditor.shared.open(clip.url, game: clip.game) }
         .onDrag { NSItemProvider(contentsOf: clip.url) ?? NSItemProvider() }
         .contextMenu { menu }
@@ -571,10 +574,10 @@ struct ClipCard: View {
             }
             Spacer()
             HStack {
-                if hovering && !previewing {
+                Button(action: onPlay) {
                     Image(systemName: "play.fill").font(.system(size: 12, weight: .bold))
-                        .padding(7).background(.ultraThinMaterial, in: Circle())
-                }
+                        .padding(9).background(.ultraThinMaterial, in: Circle())
+                }.buttonStyle(.plain).help("Im Kino öffnen")
                 Spacer()
                 if let duration {
                     Text(String(format: "%d:%02d", Int(duration) / 60, Int(duration) % 60))
@@ -635,6 +638,7 @@ struct ClipCard: View {
 
     @ViewBuilder
     private var menu: some View {
+        Button("Im Kino öffnen", action: onPlay)
         Button("Abspielen & schneiden") { ClipEditor.shared.open(clip.url, game: clip.game) }
         if uploader.isAvailable {
             if let link = uploader.link(for: clip.url) {
@@ -716,5 +720,116 @@ struct HoverVideoPreview: NSViewRepresentable {
             player = nil
             looper = nil
         }
+    }
+}
+
+// Keep navigation stable across background sync and gallery refreshes.
+private struct CinemaSession: Identifiable {
+    let id = UUID()
+    let items: [GalleryClip]
+    let start: Int
+
+    init(_ clips: [GalleryClip], _ selected: GalleryClip) {
+        items = clips
+        start = clips.firstIndex { $0.id == selected.id } ?? 0
+    }
+}
+
+private struct ClipCinema: View {
+    @Environment(\.dismiss) private var dismiss
+    let session: CinemaSession
+    @State private var index: Int
+    @State private var player = AVPlayer()
+    @State private var speed: Float = 1
+    @State private var looping = false
+    @State private var failed = false
+    @State private var observation: AnyCancellable?
+
+    init(session: CinemaSession) {
+        self.session = session
+        _index = State(initialValue: session.start)
+    }
+
+    private var clip: GalleryClip { session.items[index] }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Image(systemName: clip.local == nil ? "icloud.fill" : "internaldrive.fill")
+                    .foregroundStyle(.mint)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(clip.name).font(.headline).lineLimit(1).truncationMode(.middle)
+                    Text("\(clip.game) · \(clip.date.formatted()) · \(clip.size.formattedBytes)")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Fertig") { dismiss() }.keyboardShortcut(.cancelAction)
+            }.padding()
+            ZStack {
+                Color.black
+                VideoPlayer(player: player)
+                if failed {
+                    VStack {
+                        Text("Clip nicht verfügbar").font(.headline)
+                        Button("Erneut versuchen") { load() }
+                    }.padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                }
+            }
+            HStack(spacing: 12) {
+                Button { index -= 1 } label: { Image(systemName: "backward.end.fill") }
+                    .keyboardShortcut(.leftArrow, modifiers: []).disabled(index == 0).help("Vorheriger Clip")
+                Text("\(index + 1) / \(session.items.count)").monospacedDigit()
+                Button { index += 1 } label: { Image(systemName: "forward.end.fill") }
+                    .keyboardShortcut(.rightArrow, modifiers: []).disabled(index + 1 >= session.items.count).help("Nächster Clip")
+                Spacer()
+                Button { jump(-5) } label: { Image(systemName: "gobackward.5") }.help("5 Sekunden zurück")
+                Button { jump(5) } label: { Image(systemName: "goforward.5") }.help("5 Sekunden vor")
+                Toggle(isOn: $looping) { Image(systemName: "repeat.1") }.toggleStyle(.button).help("Wiederholen")
+                Picker("Tempo", selection: $speed) {
+                    ForEach([Float(0.25), 0.5, 1, 1.5, 2], id: \.self) { rate in
+                        Text(String(format: "%g×", rate)).tag(rate)
+                    }
+                }.frame(width: 126)
+                .onChange(of: speed) { _, value in
+                    player.defaultRate = value
+                    if player.rate != 0 { player.rate = value }
+                }
+            }.padding()
+        }
+        .frame(minWidth: 680, idealWidth: 880, minHeight: 440, idealHeight: 590)
+        .preferredColorScheme(.dark)
+        .onChange(of: index, initial: true) { _, _ in load() }
+        .onDisappear { observation = nil; player.pause(); player.replaceCurrentItem(with: nil) }
+        .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)) { note in
+            guard looping, let item = note.object as? AVPlayerItem, item === player.currentItem else { return }
+            player.seek(to: .zero)
+            player.play()
+        }
+    }
+
+    private func jump(_ delta: Double) {
+        guard let end = player.currentItem?.duration.seconds, end.isFinite else { return }
+        let target = max(0, min(end, player.currentTime().seconds + delta))
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 600))
+    }
+
+    private func load() {
+        observation = nil
+        failed = false
+        let local = clip.local?.url
+        let url = local.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil } ?? clip.cloud?.url
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        guard let url else { failed = true; return }
+        let item = AVPlayerItem(url: url)
+        player.replaceCurrentItem(with: item)
+        player.defaultRate = speed
+        player.play()
+        observation = item.publisher(for: \.status)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak item] status in
+                guard let item, player.currentItem === item else { return }
+                failed = status == .failed
+            }
     }
 }

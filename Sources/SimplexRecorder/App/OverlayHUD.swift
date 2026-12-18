@@ -110,10 +110,14 @@ final class HUDModel: ObservableObject {
 
 struct HUDView: View {
     @ObservedObject var model: HUDModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Group {
-            if model.hero { hero } else { toast }
+            if model.hero { hero }
+            else if model.title == "Clip gespeichert" {
+                ClipReceipt(model: model).id(model.pulse)
+            } else { toast }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .environment(\.colorScheme, .dark)
@@ -145,12 +149,14 @@ struct HUDView: View {
     private var hero: some View {
         HStack(spacing: 16) {
             ZStack {
+                if !reduceMotion {
                 Circle()
                     .stroke(Color.red.opacity(0.7), lineWidth: 3)
                     .frame(width: 34, height: 34)
                     .phaseAnimator([false, true]) { ring, expanded in
                         ring.scaleEffect(expanded ? 1.9 : 1).opacity(expanded ? 0 : 0.9)
                     } animation: { _ in .easeOut(duration: 1.3) }
+                }
                 Circle()
                     .fill(LinearGradient(colors: [Color(red: 1, green: 0.35, blue: 0.35), .red],
                                          startPoint: .top, endPoint: .bottom))
@@ -187,8 +193,43 @@ struct HUDView: View {
         )
         .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(.white.opacity(0.18)))
         .shadow(color: .black.opacity(0.35), radius: 16, y: 6)
-        .scaleEffect(model.appeared ? 1 : 0.82, anchor: .top)
+        .scaleEffect(model.appeared || reduceMotion ? 1 : 0.82, anchor: .top)
         .offset(y: model.appeared ? 0 : -24)
         .padding(10)
+    }
+}
+
+private struct ClipReceipt: View {
+    @ObservedObject var model: HUDModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var revealed = false
+
+    var body: some View {
+        HStack(spacing: 14) {
+            ZStack {
+                Circle().fill(.mint.opacity(0.13))
+                Circle().trim(from: 0, to: revealed ? 1 : 0)
+                    .stroke(.mint, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                Image(systemName: "checkmark").font(.title3.bold()).foregroundStyle(.mint)
+                    .scaleEffect(revealed ? 1 : 0.5)
+            }.frame(width: 40, height: 40)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(model.title).font(.headline)
+                Text(model.subtitle ?? "").font(.callout).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "film.stack").font(.title2).foregroundStyle(.secondary)
+        }
+        .padding(16).frame(width: 366)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22))
+        .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(
+            LinearGradient(colors: [.mint.opacity(0.65), .white.opacity(0.1)], startPoint: .topLeading, endPoint: .bottomTrailing)))
+        .shadow(color: .black.opacity(0.28), radius: 8, y: 4)
+        .padding(10)
+        .offset(y: revealed ? 0 : -10)
+        .onAppear {
+            withAnimation(reduceMotion ? nil : .spring(response: 0.48, dampingFraction: 0.8)) { revealed = true }
+        }
     }
 }

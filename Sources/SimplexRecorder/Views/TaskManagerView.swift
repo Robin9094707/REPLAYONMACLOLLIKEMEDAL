@@ -52,9 +52,12 @@ struct TaskManagerView: View {
     @State private var sortOrder = [KeyPathComparator(\ProcessUsage.memory, order: .reverse)]
     @State private var selection: pid_t?
 
+    @State private var focus = 0
+
     private var rows: [ProcessUsage] {
         monitor.apps
-            .filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }
+            .filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) || String($0.pid) == search }
+            .filter { focus == 0 || (focus == 1 ? $0.cpu >= 25 : $0.memory >= 536_870_912) }
             .sorted(using: sortOrder)
     }
 
@@ -71,9 +74,25 @@ struct TaskManagerView: View {
             }
             .padding(14)
 
+            HStack(spacing: 12) {
+                Picker("Auslastung", selection: $focus) {
+                    Text("Alle").tag(0)
+                    Text("CPU ≥ 25 %").tag(1)
+                    Text("RAM ≥ 512 MiB").tag(2)
+                }
+                .labelsHidden().pickerStyle(.segmented).fixedSize()
+                Spacer()
+                if let gpu = monitor.snapshot.gpuUsage {
+                    Label("\(Int(gpu * 100)) %", systemImage: "cpu").help("GPU-Auslastung")
+                }
+                Text("Swap \(Int64(monitor.snapshot.swapUsed).formattedBytes)")
+                Text("\(rows.count) Treffer").foregroundStyle(.secondary)
+            }
+            .font(.callout).monospacedDigit().padding(.horizontal, 14).padding(.bottom, 10)
+
             HStack {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Suchen", text: $search).textFieldStyle(.plain)
+                TextField("Name oder PID", text: $search).textFieldStyle(.plain)
                 Toggle("Hintergrundprozesse", isOn: $suite.taskManagerShowBackground)
                     .onChange(of: suite.taskManagerShowBackground) { _, _ in monitor.sample() }
                 Spacer()
@@ -127,6 +146,11 @@ struct TaskManagerView: View {
             }
             .contextMenu(forSelectionType: pid_t.self) { pids in
                 if let pid = pids.first, let usage = monitor.apps.first(where: { $0.pid == pid }) {
+                    Button("PID kopieren") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(String(pid), forType: .string)
+                    }
+                    Divider()
                     Button("Beenden") { SuiteActions.quit(usage) }
                     Button("Sofort beenden") { SuiteActions.quit(usage, force: true) }
                     if usage.isApp, let url = NSRunningApplication(processIdentifier: pid)?.bundleURL {
@@ -137,7 +161,7 @@ struct TaskManagerView: View {
             }
         }
         .frame(minWidth: 720, minHeight: 520)
-        .onAppear { monitor.acquire("taskmanager", perApp: true) }
+        .onAppear { monitor.acquire("taskmanager", perApp: true, gpu: true) }
         .onDisappear { monitor.release("taskmanager") }
     }
 }

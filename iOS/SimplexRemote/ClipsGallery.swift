@@ -715,6 +715,14 @@ final class ViewerPlayer: ObservableObject {
         self.duration = duration
     }
 
+    @Published private(set) var speed: Float = 1
+
+    func changeSpeed(_ value: Float) {
+        speed = value
+        player?.defaultRate = value
+        if isPlaying { player?.rate = value }
+    }
+
     func activate(muted: Bool) {
         if player == nil {
             let item = AVPlayerItem(url: url)
@@ -735,6 +743,7 @@ final class ViewerPlayer: ObservableObject {
             }
             player = queue
         }
+        player?.defaultRate = speed
         player?.isMuted = muted
         player?.play()
         isPlaying = true
@@ -1089,9 +1098,24 @@ private struct PlaybackBar: View {
             }
             .frame(height: 44)
 
-            Text(time(player.duration)).font(.caption.weight(.semibold)).monospacedDigit()
-                .foregroundStyle(.white.opacity(0.7))
-                .frame(width: 40, alignment: .leading)
+            Menu {
+                ForEach([Float(0.25), 0.5, 1, 1.5, 2], id: \.self) { rate in
+                    Button {
+                        player.changeSpeed(rate)
+                        onInteraction()
+                    } label: {
+                        Label(String(format: "%g×", rate), systemImage: player.speed == rate ? "checkmark" : "speedometer")
+                    }
+                }
+                Divider()
+                Button("5 Sekunden zurück") { player.seek(max(0, player.current - 5), precise: true); onInteraction() }
+                Button("5 Sekunden vor") { player.seek(min(player.duration, player.current + 5), precise: true); onInteraction() }
+            } label: {
+                VStack(spacing: 2) {
+                    Text(String(format: "%g×", player.speed)).font(.caption.bold())
+                    Text(time(player.duration)).font(.caption2).monospacedDigit().foregroundStyle(.secondary)
+                }.frame(width: 46, height: 44)
+            }.accessibilityLabel("Tempo und Zeitsprung")
         }
         .padding(.horizontal, 10).padding(.vertical, 4)
         .glassCapsule(interactive: false)

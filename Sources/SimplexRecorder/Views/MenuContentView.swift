@@ -12,7 +12,7 @@ struct MenuContentView: View {
     @ObservedObject private var suite = SuiteSettings.shared
 
     var body: some View {
-        Text(state.statusLine)
+        Label(state.statusLine, systemImage: state.isRecording ? "record.circle" : "pause.circle")
         if state.isRecording {
             Text("Puffer: \(Int(state.bufferedSeconds)) von \(settings.replayDuration) s · \(state.bufferMB) MB RAM")
             if settings.captureSystemAudio {
@@ -37,6 +37,13 @@ struct MenuContentView: View {
         Button("Screenshot   \(settings.screenshotHotKey.displayString)") { state.takeScreenshot() }
             .disabled(!state.isRecording)
 
+        Menu("Schnellclip", systemImage: "bolt.fill") {
+            ForEach([5, 10, 15, 30, 60].filter { Double($0) <= state.bufferedSeconds }, id: \.self) { seconds in
+                Button("Letzte \(durationLabel(seconds))") { state.saveClip(seconds: seconds) }
+            }
+            if state.bufferedSeconds < 5 { Text("Puffer wird gefüllt …") }
+        }
+        .disabled(!state.canSaveClip)
         Picker("Clip-Länge", selection: $settings.replayDuration) {
             ForEach(AppSettings.durationOptions, id: \.self) { seconds in
                 Text(durationLabel(seconds)).tag(seconds)
@@ -94,6 +101,9 @@ struct MenuContentView: View {
 
         Divider()
 
+        Button("Mediathek öffnen …", systemImage: "play.rectangle.on.rectangle") {
+            WindowManager.shared.showSettings(tab: .clips)
+        }
         Menu("Letzte Clips") {
             if library.clips.isEmpty {
                 Text("Noch keine Clips")
@@ -105,7 +115,7 @@ struct MenuContentView: View {
             Divider()
             Button("Alle Clips anzeigen …") { WindowManager.shared.showSettings(tab: .clips) }
         }
-        if let last = state.lastSavedClip {
+        if let last = state.lastSavedClip, FileManager.default.fileExists(atPath: last.path) {
             Button("Letzten Clip im Finder zeigen") {
                 NSWorkspace.shared.activateFileViewerSelecting([last])
             }
@@ -126,9 +136,20 @@ struct MenuContentView: View {
             Button("Zwischenablage …") { WindowManager.shared.showClipboard() }
         }
         if suite.awakeMenu { AwakeMenu() }
-        Button("Simplex Deck öffnen …") { WindowManager.shared.showDeck() }
+        Button("Taskmanager …", systemImage: "gauge.with.dots.needle.67percent") {
+            WindowManager.shared.showTaskManager()
+        }
+        Button("Server & automatische Ablage …", systemImage: "icloud") {
+            WindowManager.shared.showSettings(tab: .remote)
+        }
+        Button("Simplex Deck öffnen …", systemImage: "square.grid.2x2") { WindowManager.shared.showDeck() }
         Button("Einstellungen …") { WindowManager.shared.showSettings() }
             .keyboardShortcut(",")
+        Button("Neueste Version laden …", systemImage: "arrow.down.circle") {
+            if let url = URL(string: "https://github.com/Robin9094707/REPLAYONMACLOLLIKEMEDAL/releases/latest") {
+                NSWorkspace.shared.open(url)
+            }
+        }
         Button("Simplex Suite beenden") { state.confirmQuit() }
             .keyboardShortcut("q")
     }

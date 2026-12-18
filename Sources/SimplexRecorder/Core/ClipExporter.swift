@@ -46,8 +46,11 @@ enum ClipExporter {
         let clipVideo: [CMSampleBuffer] = Array(video[clipStart..<video.count])
         let startPTS = clipVideo[0].presentationTimeStamp
 
-        try? FileManager.default.removeItem(at: url)
-        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        // Publish only completed exports. Never remove an existing recording.
+        let staging = url.deletingLastPathComponent()
+            .appendingPathComponent(".simplex-\(UUID().uuidString).partial.mp4")
+        defer { try? FileManager.default.removeItem(at: staging) }
+        let writer = try AVAssetWriter(outputURL: staging, fileType: .mp4)
         writer.shouldOptimizeForNetworkUse = true
 
         let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: format)
@@ -119,6 +122,7 @@ enum ClipExporter {
         guard writer.status == .completed else {
             throw ClipExportError.writerFailed(writer.error?.localizedDescription ?? "Status \(writer.status.rawValue)")
         }
+        try FileManager.default.moveItem(at: staging, to: url)
         DiagnosticsLog.write("export: finished \(url.lastPathComponent)")
         return CMTimeSubtract(endPTS, startPTS).seconds
     }

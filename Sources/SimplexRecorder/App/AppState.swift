@@ -345,7 +345,6 @@ final class AppState: ObservableObject {
     // MARK: Clips
 
     var canSaveClip: Bool {
-        if case .recording = status { return !isSaving }
         return !isSaving && bufferedSeconds > 0
     }
 
@@ -382,7 +381,7 @@ final class AppState: ObservableObject {
         let duration = Double(requested ?? settings.replayDuration)
         if settings.showOverlay {
             OverlayHUD.shared.show(symbol: "record.circle", title: "Speichere Clip …",
-                                   subtitle: "Letzte \(durationLabel(Int(duration)))", tint: .systemRed, sticky: true)
+                                   subtitle: "\(gameName) · bis zu \(durationLabel(Int(duration)))", tint: .systemRed, sticky: true)
         }
         // In server-only mode, a failed upload must never sacrifice an unsynced clip.
         let maxBytes = RemoteConfig.shared.serverOnlyClips ? 0 : Int64(settings.maxClipStorageGB) * 1_000_000_000
@@ -458,7 +457,14 @@ final class AppState: ObservableObject {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "de_DE")
         formatter.dateFormat = "yyyy-MM-dd 'um' HH.mm.ss"
-        return base.appendingPathComponent("\(prefix)\(safeName) \(formatter.string(from: Date())).\(ext)")
+        let stem = "\(prefix)\(safeName) \(formatter.string(from: Date()))"
+        var candidate = base.appendingPathComponent("\(stem).\(ext)")
+        var number = 2
+        while fm.fileExists(atPath: candidate.path) {
+            candidate = base.appendingPathComponent("\(stem) (\(number)).\(ext)")
+            number += 1
+        }
+        return candidate
     }
 
     private static func sanitize(_ name: String) -> String {
